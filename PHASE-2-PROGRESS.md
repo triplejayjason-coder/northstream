@@ -87,9 +87,9 @@ by the API.
 
 ### M2.5 First APK installed on the owner's Fire TV
 
-- **Status:** not started.
-- **Evidence:** (pending)
-- **Note:** install is tested on the reference device — Hisense 55E6SF Fire TV, Fire OS 14, device ID AFTCU9343B (§8.2). First install via Downloader, per the plan. Launch is from the custom launcher (GOAT Launcher v2) and Home returns to it (§8.4).
+- **Status:** APK hosted, install pending on the owner (2026-11-28 13:45 CST).
+- **Evidence:** NorthStream-v0.1.0.apk hosted at https://northstream.goat-tees.ca/NorthStream-v0.1.0.apk (8,429,303 bytes, 0644, SHA-256 fd313c9f… — parent-verified via curl: HTTP 200, hash matches the token build). Downloader code 8400824 (aftv.news/8400824). Nothing else changed on the host.
+- **Still owed:** owner installs via Downloader code 8400824, then the on-TV checks: launch from GOAT Launcher v2, Home returns to GOAT, reopen with playback recovery, D-pad throughout, app discovery, reboot test (§8.2, §8.4).
 
 ### M2.6 Playback demo on an authorized test source + M2 evidence report
 
