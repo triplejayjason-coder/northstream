@@ -217,6 +217,8 @@ Every feature below is mapped to a build phase with an honest feasibility note. 
 | Personalization | Themes, home layout (rows/grid), accent, clock/date format, wallpaper | 7 | App-side only. |
 | Content refresh | Channels, EPG and VOD refresh from the backend independently of app updates | 6 | API + on-device cache; refresh on launch, best-effort in background. |
 | In-app updating | Own update screen: check, download, validate, install (§9) | 6 | Mandatory (§9). |
+| VPN Connection Monitor | VPN status indicator (Connected / Not Connected / Unknown) in the UI + detailed VPN/network status page in Settings | 7 | Detected via Android `NetworkCapabilities` transport info (§8.3). Status only — no control of third-party VPN apps. Never claims provider or server location unless reliably available. |
+| Startup Behavior | "Start NorthStream automatically at device startup" setting, default Off | 6 | Legitimate `BOOT_COMPLETED` receiver (§8.3). Fire TV OS may restrict it; fallback documented. Preserved across updates. |
 
 ### 8.1 Anti-Freeze / Playback Stability Engine (mandatory)
 
@@ -331,6 +333,50 @@ setting later. Every mechanism below is a real Media3/ExoPlayer capability.
   playback on the reference device), Phase 6 (buffering, memory, recovery,
   EPG, resume/backgrounding, update flow), Phase 9 (MultiView), Phase 10
   (DVR). Each phase's acceptance criteria are judged on the reference device.
+
+### 8.3 VPN Connection Monitor and Startup Behavior
+
+**VPN Connection Monitor (Phase 7)**
+- A visible VPN status indicator in the app interface (status bar area,
+  without cluttering the TV UI) and a detailed VPN/network status page in
+  Settings.
+- States: Connected, Not Connected, Unknown.
+- Detection uses Android-supported network capabilities:
+  `ConnectivityManager.getNetworkCapabilities(activeNetwork)` and
+  `hasTransport(NetworkCapabilities.TRANSPORT_VPN)`, plus `getAllNetworks()`
+  enumeration and a `NetworkCallback` for change detection. A VPN is a
+  network whose capabilities include the VPN transport; plain internet
+  connectivity is `NET_CAPABILITY_INTERNET` / `VALIDATED` without the VPN
+  transport — the two are distinguished, not conflated.
+- The indicator refreshes when network conditions change (NetworkCallback),
+  when the app resumes, and at appropriate monitoring intervals while the
+  status page is open.
+- No false claims: the VPN provider name and server location are not
+  reliably available from Android's network APIs, so they are never displayed
+  as if known. When the status cannot reliably be determined (no active
+  network, capabilities unreadable), the indicator shows Unknown with an
+  explanation of why.
+- Status monitoring only. NorthStream does not control, disconnect or
+  manipulate third-party VPN apps, and never issues intents to them. Any VPN
+  control or integration beyond status detection requires separate
+  feasibility testing and appropriate permissions.
+
+**Startup Behavior Setting (Phase 6)**
+- Setting: "Start NorthStream automatically at device startup." Default: Off.
+- Implemented with the legitimate Android mechanism: a `BootReceiver` for
+  `RECEIVE_BOOT_COMPLETED` (the same mechanism proven by GOAT Launcher v1/v2
+  on this TV), launching MainActivity on boot only when the setting is on.
+- The setting clearly explains that Fire TV OS may restrict automatic startup
+  behavior (Fire OS 14 may not reliably deliver boot completion to
+  third-party apps, or may block background activity starts).
+- Fallback: if Fire TV OS blocks or restricts automatic launch, the app
+  documents the limitation in the setting itself and does not retry
+  aggressively or interfere with the system startup, the launcher, or other
+  applications. Auto-start is an app launch, not a launcher replacement —
+  NorthStream does not become the home screen.
+- The setting is stored in DataStore and preserved across app updates
+  (app-private data survives updates; it is lost only on uninstall).
+- Both features are tested on the Hisense 55E6SF reference device (§8.2).
 
 ## 9. In-app updating — mandatory architecture requirement
 
@@ -541,13 +587,13 @@ PHP cURL only — no ffmpeg, no binaries. Each check is cheap and bounded; the q
 ### Phase 6 — Playback hardening, player settings, content refresh, in-app updating
 - **Goal:** the app is a reliable daily player that keeps itself current.
 - **Backend deliverables:** API caching and rate limiting hardened; version manifest endpoint live (`app_versions`); M3U/XMLTV static export (secondary) live.
-- **App deliverables:** player settings (audio/subtitle tracks, aspect, buffer/retry); content refresh on launch + background (WorkManager, best-effort); in-app update screen (§9.2) — check, download, SHA-256 validate, signature validate, install; playback error recovery and retry; playback stability tuning: buffer profiles measured on the real TV (buffering frequency, recovery time, memory use, stability) and the Balanced default confirmed or adjusted on evidence (§8.1); early 2-stream MultiView feasibility probe (§8): two simultaneous ExoPlayer instances on the real Fire TV, measuring memory, decoder behaviour, navigation, audio selection and stability, with the results recorded — this probe sets the evidence-based limit for Phase 9; it does not ship the feature yet.
+- **App deliverables:** player settings (audio/subtitle tracks, aspect, buffer/retry); content refresh on launch + background (WorkManager, best-effort); in-app update screen (§9.2) — check, download, SHA-256 validate, signature validate, install; playback error recovery and retry; playback stability tuning: buffer profiles measured on the real TV (buffering frequency, recovery time, memory use, stability) and the Balanced default confirmed or adjusted on evidence (§8.1); early 2-stream MultiView feasibility probe (§8): two simultaneous ExoPlayer instances on the real Fire TV, measuring memory, decoder behaviour, navigation, audio selection and stability, with the results recorded — this probe sets the evidence-based limit for Phase 9; it does not ship the feature yet. Startup behavior setting (default Off, legitimate BOOT_COMPLETED receiver, fallback documented — §8.3).
 - **Exit test:** on the owner's Fire TV — a channel plays, the guide populates, content refreshes, and a test update is detected, downloaded, validated and installed from the update screen. The 2-stream probe results are recorded with measurements. Stability measurements are recorded; no anti-freeze performance is claimed beyond what was measured (§8.1). Any player behaviour TiviMate has that NorthStream lacks is documented, not assumed.
 
 ### Phase 7 — VOD catalogue + parental controls + backup/restore + personalization
 - **Goal:** VOD in the app, plus the settings features that make it personal.
 - **Backend deliverables:** `vod_items` populated from the Internet Archive API (chunked import); metadata, per-title licence recorded; last-validated tracking.
-- **App deliverables:** VOD movies browser (posters, details, playback); parental controls (PIN, locked categories/channels); backup/restore (single JSON file, export/import); personalization (themes, layout, clock/date format).
+- **App deliverables:** VOD movies browser (posters, details, playback); parental controls (PIN, locked categories/channels); backup/restore (single JSON file, export/import); personalization (themes, layout, clock/date format); VPN Connection Monitor (status indicator + detailed VPN/network status page in Settings — §8.3).
 - **Exit test:** the catalogue contains only titles with a recorded, plausible licence; no FAST VOD entries; no title asserts Canadian public-domain status without a check; PIN locking works; a backup file restores favorites and settings on a fresh install.
 
 ### Phase 8 — Series + Xtream-style VOD structure (app) — VOD output decision
@@ -580,8 +626,8 @@ The owner's standing principle applies to every milestone: **we do not sign off 
 | M3 — Catalogue live (Phase 3) | Real CA/US channel counts in the admin and the app; favorites/hide/reorder working on the TV; blocklist/NSFW exclusion verified by query, not by claim. |
 | M4 — Health proven (Phase 4) | A full health pass completed across cron runs; known-dead streams flagged; search works on the TV. |
 | M5 — Guide live (Phase 5) | EPG grid on the TV matches the backend guide for the chosen source; daily refresh completes without timeout. Grabber acceptance proven where applicable: execution through the selector and cron, retrieval, processing, output, persistence, recovery, and resource use within limits (§10). |
-| M6 — Self-maintaining player (Phase 6) | Content refresh + in-app update (detect → download → validate → install) demonstrated on the real TV. Playback stability measured on the real TV (buffering frequency, recovery time, memory use, stability) with results recorded; buffer profiles confirmed or adjusted on that evidence (§8.1). |
-| M7 — VOD + personal (Phase 7) | VOD browser plays an Archive title; PIN locking works; backup file restores on a fresh install. |
+| M6 — Self-maintaining player (Phase 6) | Content refresh + in-app update (detect → download → validate → install) demonstrated on the real TV. Playback stability measured on the real TV (buffering frequency, recovery time, memory use, stability) with results recorded; buffer profiles confirmed or adjusted on that evidence (§8.1). Startup behavior setting present (default Off), preserved across updates, fallback documented (§8.3). |
+| M7 — VOD + personal (Phase 7) | VOD browser plays an Archive title; PIN locking works; backup file restores on a fresh install. VPN monitor shows Connected / Not Connected / Unknown correctly on the reference device, with the Settings status page; no provider or location claimed without reliable evidence (§8.3). |
 | M8 — Series (Phase 8) | A series plays episode by episode with position remembered. |
 | M9 — Gated features (Phase 9) | MultiView and catch-up each pass their gate on the real TV with recorded evidence, or are recorded as cut with reasons. MultiView limits are evidence-based: 2-stream probe results from Phase 6, and 3–4 streams only with their own passing test. |
 | M10 — v1.0 (Phase 10) | Recording gate settled with evidence (storage permissions, recording, scheduling, interruptions, storage management, playback on the real Fire TV) or cut with reason; security + performance + licence audits clean or recorded; docs complete; v1.0 marked current after a Fire TV acceptance run. |
@@ -625,6 +671,10 @@ The Hisense 55E6SF Fire TV (Fire OS 14, Android 14, API 34, device ID AFTCU9343B
 
 **Reference hardware — LOCKED decision (owner, 2026-11-28):**
 The primary development and testing device is confirmed as his actual television: Hisense 55E6SF, 55-inch Smart TV — Amazon Fire TV Edition, registered as a Smart TV – Amazon Fire TV Edition in his Amazon device management. NorthStream is optimized primarily for this television and its Fire TV operating environment (§8.2). This decision is part of the NorthStream product requirements.
+
+**VPN Connection Monitor + Startup Behavior (owner, 2026-11-28) — part of the feature roadmap (§8.3):**
+1. VPN monitor (Phase 7): visible status indicator (Connected / Not Connected / Unknown) plus a detailed VPN/network status page in Settings, detected via Android `NetworkCapabilities` transport info; VPN connectivity distinguished from plain internet connectivity; refreshed on network change, app resume and monitoring intervals; provider/server location never claimed unless reliably available; an explanation when the status cannot be determined; status monitoring only — no control, disconnection or manipulation of third-party VPN apps.
+2. Startup behavior (Phase 6): "Start NorthStream automatically at device startup" setting, default Off, via the legitimate `BOOT_COMPLETED` receiver, with a clear explanation that Fire TV OS may restrict it, a documented fallback, no interference with system startup/launcher/other apps, and the setting preserved across app updates. Both tested on the Hisense 55E6SF reference device.
 
 **Still open (to be settled in Phase 2, not blockers for approval):**
 - Database name (e.g. `xdhb2564_northstream`) and the subdomain's document root path.
