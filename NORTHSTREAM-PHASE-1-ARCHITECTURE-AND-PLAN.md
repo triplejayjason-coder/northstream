@@ -54,9 +54,9 @@ Checked live in cPanel on the WHC Web Hosting Pro account (srv49.swhc.ca). Nothi
 | Python | 3.6.8 (old) | Available but dated; not a foundation choice |
 | ffmpeg | NO — `which ffmpeg` returns nothing | No transcoding, no decode-based stream checks, on this plan |
 | Cron | YES — minimum interval 1 minute; one existing job (daily 23:23 Softaculous auto-backup); no cron email set | Jobs can run as often as every minute; hourly/daily is plenty |
-| MySQL/MariaDB version | Not yet checked | Check in Phase 2 |
+| MySQL/MariaDB version | MariaDB 10.11.19 (10.11.19-MariaDB-cll-lve), via phpMyAdmin 5.2.3 | Verified in Phase 2 (2026-11-28); database `xdhb2564_northstream` created with dedicated user `xdhb2564_northstream` (host: localhost) |
 | Outbound HTTP | Not yet directly tested | Assumed allowed (WordPress updates run); verify with the first import |
-| Disk quota / subdomain support | Not yet checked | Check in Phase 2 |
+| Disk quota / subdomain support | Subdomain northstream.goat-tees.ca created (docroot /home/xdhb2564/northstream.goat-tees.ca); SSL verified working (HTTPS 200). Disk: 2,875.98 MB used total; WHC client area shows 2.81 GB used of 5 GB plan allowance (~2.19 GB free); cPanel Statistics shows quota as unlimited | Verified in Phase 2 (2026-11-28). Practical limit is the 5 GB plan allowance — ~2.19 GB free for NorthStream data (EPG, cache, archives) |
 
 ### Constraints that shape the design (unchanged)
 - No long-running processes, no open ports, no binaries, no Docker, no root. Every backend job must finish inside one cron run or resume from state stored in MySQL.
@@ -291,24 +291,30 @@ setting later. Every mechanism below is a real Media3/ExoPlayer capability.
   buffering, freezing and manual channel restarts while respecting the
   limitations of the source, network and device.
 
-### 8.2 Reference-device optimization — Hisense 55E6SF (mandatory)
+### 8.2 Reference-device optimization — Hisense 55E6SF (mandatory, LOCKED decision)
 
-- **Primary device:** Hisense 55E6SF Fire TV ("Jason's Fire TV"), Fire OS 14
-  (Android 14, API 34), device ID AFTCU9343B, serial GCP5WG0062540571,
-  22.56 GB free of 26.7 GB storage (measured 2026-11-22). This is the
-  primary development, optimization and acceptance-testing device.
+- **Primary device (locked, 2026-11-28):** Hisense 55E6SF, 55-inch Smart TV —
+  Amazon Fire TV Edition ("Jason's Fire TV"), Fire OS 14 (Android 14,
+  API 34), device ID AFTCU9343B, serial GCP5WG0062540571, 22.56 GB free of
+  26.7 GB storage (measured 2026-11-22). The owner's Amazon
+  device-management screenshots confirm it is registered as a Smart TV –
+  Amazon Fire TV Edition. This is the primary reference hardware for
+  development, playback optimization, UI design and acceptance testing.
 - **Rule:** NorthStream is tuned and validated on this actual hardware and
   operating environment, rather than relying solely on generic Android TV
   compatibility. Broader Android TV compatibility is a secondary objective
   and must not compromise performance or usability on the reference device.
+  Other Android TV devices may be supported later, but the Hisense 55E6SF
+  Fire TV remains the primary optimization and acceptance target. Do not
+  assume capabilities based on generic Android TV specifications.
 - **Device-specific testing and optimization areas:**
   1. App launch performance (cold start to usable home screen, measured).
-  2. UI responsiveness and D-pad navigation (focus movement, no lag, no lost focus).
+  2. Native Fire TV remote navigation and D-pad focus; responsive 10-foot TV interface designed for viewing from a couch (large type, clear focus, D-pad throughout).
   3. Live TV channel switching (time to picture and audio on a channel change).
   4. EPG scrolling and responsiveness (grid scroll, no stutter, no blank rows).
-  5. Hardware-decoded video playback (decoder use, no software fallback where hardware is available).
+  5. Hardware-decoded video playback (decoder use, no software fallback where hardware is available; efficient hardware-accelerated playback through supported codecs).
   6. Buffer management and anti-freeze recovery (§8.1).
-  7. Memory consumption and resource management (peak memory during playback, EPG load and MultiView probe).
+  7. Memory-efficient playback, artwork caching and background management (peak memory during playback, EPG load and MultiView probe).
   8. Playback recovery after network interruptions (Wi-Fi drop and return).
   9. Audio track selection and supported passthrough (what the TV and its connected soundbar actually pass through).
   10. Resolution and frame-rate behavior where supported (what the TV reports and plays).
@@ -594,7 +600,7 @@ The owner's standing principle applies to every milestone: **we do not sign off 
 8. **No ready-made app exists to fork.** The Android TV app must be written. That is the opportunity and the risk: budget phase by phase, and prove playback on the real TV before expanding features.
 9. **Fire OS limits.** Background work (WorkManager) is constrained on Fire TV; storage is limited; "Install unknown apps" permission is required for self-updates; MultiView and recording are performance- and policy-gated on the real device. Each is a test, not an assumption.
 10. **Recording and catch-up may not survive their gates.** Both are marked gated for a reason. If either fails on the real device or no source supports it, it is cut with the reason recorded — not shipped half-working.
-11. **Unverified claims to re-check in Phase 2:** the iptv-org prebuilt-EPG 404 claim; Free-TV/IPTV, epgshare01, epg.pw, open-epg and i.mjh.nz licences; the CA slice channel count; MySQL version; outbound HTTP from cron; disk quota and subdomain SSL.
+11. **Unverified claims to re-check in Phase 2:** the iptv-org prebuilt-EPG 404 claim; Free-TV/IPTV, epgshare01, epg.pw, open-epg and i.mjh.nz licences; the CA slice channel count; outbound HTTP from cron. (MySQL version, disk quota and subdomain SSL were verified in Phase 2, 2026-11-28 — see §3.)
 12. **Signing key loss is irreversible.** If the release key is lost, no update can ever install over the existing app — users must uninstall and reinstall. The §16.5 backup exists for exactly this reason and is verified before the first production milestone.
 13. **An APK secret is not a secret.** Any token embedded in the app can be extracted. The API is designed so a leaked token grants nothing beyond read-only access to public data (§14); if that design ever changes, the auth model must be re-reviewed first.
 
@@ -616,6 +622,9 @@ The native playback architecture includes a dedicated stability engine (§8.1): 
 
 **Reference-device optimization (owner, 2026-11-28) — mandatory:**
 The Hisense 55E6SF Fire TV (Fire OS 14, Android 14, API 34, device ID AFTCU9343B) is the primary NorthStream development, optimization and acceptance-testing device (§8.2). NorthStream is tuned and validated on this actual hardware and operating environment, not on generic Android TV compatibility alone. Fourteen device-specific areas are tested and optimized (launch, D-pad navigation, channel switching, EPG scrolling, hardware decoding, buffer/anti-freeze, memory, network-interruption recovery, audio passthrough, resolution/frame rate, MultiView, DVR/storage, resume/backgrounding, APK install and in-app updates). Real device measurements wherever possible; no arbitrary performance claims or tuning values until tested. Broader Android TV compatibility is secondary and must not compromise the reference device.
+
+**Reference hardware — LOCKED decision (owner, 2026-11-28):**
+The primary development and testing device is confirmed as his actual television: Hisense 55E6SF, 55-inch Smart TV — Amazon Fire TV Edition, registered as a Smart TV – Amazon Fire TV Edition in his Amazon device management. NorthStream is optimized primarily for this television and its Fire TV operating environment (§8.2). This decision is part of the NorthStream product requirements.
 
 **Still open (to be settled in Phase 2, not blockers for approval):**
 - Database name (e.g. `xdhb2564_northstream`) and the subdomain's document root path.
