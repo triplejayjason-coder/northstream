@@ -1,0 +1,26 @@
+# NorthStream .gitignore
+# Never commit secrets, keys, credentials or build output.
+
+# Signing
+northstream-release.keystore
+northstream-signing.properties
+*.keystore
+*.jks
+
+# Credentials and config
+*config.php
+*.env
+credentials*.json
+
+# Build output
+app/build/
+app/*.iml
+backend/vendor/
+*.apk
+*.aab
+
+# IDE / OS
+.idea/
+*.DS_Store
+local.properties
+.gradle/
