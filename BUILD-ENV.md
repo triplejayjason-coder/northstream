@@ -35,7 +35,7 @@ keystore backup and recovery procedure.
 |---|---|---|
 | PHP | 8.3.37 (verified in cPanel 2026-11-28) | `memory_limit` 512M; `max_execution_time` 90 web / 0 (unlimited) CLI |
 | MySQL / MariaDB | (check in Phase 2) | NorthStream database, own user |
-| Node.js (cPanel selector) | 18.20.8 (recommended) | iptv-org EPG grabber feasibility test only; `node` is NOT on the plain shell PATH |
+| Node.js (cPanel selector) | 20.20.2 (for the EPG grabber); 18.20.8 is the selector's recommended version but the grabber FAILS on it (`ERR_REQUIRE_ESM` — proven 2026-11-28) | iptv-org EPG grabber only; `node` is NOT on the plain shell PATH; selector paths are `/opt/alt/alt-nodejs{18,20,22}/root/usr/bin/node` |
 | Python | 3.6.8 (old) | Available; not a foundation choice |
 | ffmpeg | NOT installed | No transcoding, no decode-based validation |
 

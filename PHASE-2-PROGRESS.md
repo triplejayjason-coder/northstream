@@ -43,11 +43,18 @@ by the API.
 
 ### M2.3 EPG feasibility test (seven acceptance criteria)
 
-- **Status:** not started — begins after M2.1 (needs the cPanel Node environment).
-- **Criteria:** (a) execution through the selector AND cron; (b) retrieval;
-  (c) processing; (d) output generation; (e) persistence; (f) recovery;
-  (g) acceptable resource use. All seven must be proven.
-- **Evidence:** (pending)
+- **Status:** COMPLETE — CONDITIONAL PASS (2026-11-28 09:34 CST).
+- **Verdict:** the iptv-org EPG grabber works on this account, but NOT on the recommended Node 18.20.8. It works on Node 20.20.2. Production decision: adopt the grabber on Node 20.20.2 only, with a shallow clone, an output-change/non-zero programme check in the production cron wrapper, and a memory measurement to be closed in Phase 5.
+- **Evidence:**
+  - Repo cloned to `/home/xdhb2564/northstream-epg-test/epg`, commit 3dfc103f9ec2bf5ca0d0839fe5b262d2f46d104b (2026-11-28). Node paths: 18 = `/opt/alt/alt-nodejs18/root/usr/bin/node` (v18.20.8, npm 10.8.2); 20 = `/opt/alt/alt-nodejs20/root/usr/bin/node` (v20.20.2); 22 = v22.23.5 (checked only).
+  - Node 18: `npm install` completed (509 entries) but postinstall (`api:load`) failed and the grab crashed immediately with `ERR_REQUIRE_ESM` (require() of ES Module `@freearhey/core`) — no output (logs: install.log, g1.log).
+  - Node 20: `api:load` succeeded; 4-channel test (CNN-West, CBC-MCTV, CTV Drama, CTV Life via tvpassport.com grabber, 1 day) produced `guide.xml` (56K, 4 channels, 104 programmes: 22/45/24/13, all Nov 28 2026), xmllint clean, MD5 01c54c175c9c3bcc017afb46debd1709; grab phase 2s, ~15–30s end to end; npm install ~2 min.
+  - Repeat run byte-identical (md5sum -c OK). Malformed channels file: EXIT=1, logged XML parse error, good guide preserved. Missing channels file: NOT detected — logs "found 0 channel(s)", finishes in 0s, guide preserved (production cron must check output changed / programme count non-zero).
+  - Cron: one-time job fired Sat Nov 28 10:28:01 EST, fetched all 4 channels, updated guide.xml (MD5 unchanged, xmllint clean); test cron removed afterwards (Delete button would not click; line removed from crontab with grep -v, verified with crontab -l). Pre-existing jobs untouched.
+  - Resources: test directory 546M (node_modules 273M, .git 80M, epg/temp 56M, guide.xml 56K). Peak memory NOT measured (/usr/bin/time absent; ps sampling missed the short-lived process) — missing, not failed; to be closed in Phase 5.
+  - Criteria: (a) CONDITIONAL PASS (selector + cron proven, Node 20 only); (b)(c)(d) PASS Node 20 / FAIL Node 18; (e) PASS; (f) CONDITIONAL PASS (missing-file caveat); (g) PASS with gaps (memory unmeasured, 546M footprint).
+  - Evidence logs in `/home/xdhb2564/northstream-epg-test/` (install.log, g1–g7.log, help.log, apiload.log, cron-grab.log, guide.md5).
+  - Side note from the task (no action taken): the WHC product page shows "Evaluating site for migration — may take up to 3 business days" for goat-tees.ca.
 
 ### M2.4 Android TV playback foundation (app)
 
