@@ -1,0 +1,89 @@
+<?php
+declare(strict_types=1);
+
+/**
+ * NorthStream — front controller (subdomain docroot).
+ *
+ * Routes:
+ *   /api/v1/channels  /api/v1/version  → read-only public API v1 (src/Api.php)
+ *   /admin/  /admin/login  /admin/settings  /admin/logout
+ *                                       → admin pages in ../admin/ (outside
+ *                                         the web root; included, never
+ *                                         served directly)
+ *   /                               → service status (JSON)
+ *
+ * HTTPS is forced here and in .htaccess. Nothing outside public/ is ever
+ * served as a file: src/ and admin/ live outside the docroot and are only
+ * reached through this controller. The public API never touches admin
+ * code paths, and admin endpoints never accept the app token.
+ */
+
+require_once __DIR__ . '/../src/bootstrap.php';
+
+// Force HTTPS (except on localhost dev). Behind LiteSpeed the forwarded
+// proto header is also honoured.
+$isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+    || (!empty($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https');
+$host = (string) ($_SERVER['HTTP_HOST'] ?? '');
+$isLocal = $host === 'localhost' || str_starts_with($host, '127.0.0.1') || str_starts_with($host, '[::1]');
+if (!$isHttps && !$isLocal) {
+    $url = 'https://' . $host . (string) ($_SERVER['REQUEST_URI'] ?? '/');
+    header('Location: ' . $url, true, 301);
+    exit;
+}
+
+try {
+    $path = parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH) ?: '/';
+    $path = rtrim($path, '/');
+    if ($path === '') {
+        $path = '/';
+    }
+
+    // Public API v1.
+    if (str_starts_with($path, '/api/v1/')) {
+        Api::handle($path);
+        exit;
+    }
+
+    // Admin (served from ../admin/, outside the web root).
+    $adminDir = __DIR__ . '/../admin';
+    $adminRoutes = [
+        '/admin'          => 'index.php',
+        '/admin/login'    => 'login.php',
+        '/admin/logout'   => 'logout.php',
+        '/admin/settings' => 'settings.php',
+    ];
+    if (isset($adminRoutes[$path])) {
+        $file = $adminDir . '/' . $adminRoutes[$path];
+        if (is_file($file)) {
+            require $file;
+            exit;
+        }
+    }
+    if (str_starts_with($path, '/admin')) {
+        http_response_code(404);
+        header('Content-Type: text/html; charset=utf-8');
+        echo '<h1>404 — page not found</h1>';
+        exit;
+    }
+
+    // Root: minimal service status. No catalogue data is exposed here.
+    if ($path === '/') {
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode([
+            'service' => 'NorthStream',
+            'api'     => '/api/v1/',
+        ], JSON_UNESCAPED_SLASHES);
+        exit;
+    }
+
+    http_response_code(404);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['error' => 'Not found.'], JSON_UNESCAPED_SLASHES);
+} catch (Throwable $e) {
+    // Clean error: log the detail, show nothing sensitive to the visitor.
+    error_log('NorthStream error: ' . $e->getMessage());
+    http_response_code(500);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['error' => 'Internal server error.'], JSON_UNESCAPED_SLASHES);
+}

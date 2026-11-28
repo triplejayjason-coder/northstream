@@ -1,0 +1,30 @@
+# NorthStream — subdomain docroot (.htaccess)
+# public/ is the docroot of northstream.goat-tees.ca.
+# src/ and admin/ live OUTSIDE the web root and are never served as files;
+# they are reached only through public/index.php (the front controller).
+
+# Force HTTPS.
+RewriteEngine On
+RewriteCond %{HTTPS} off
+RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+# Deny direct access to any .php file other than the front controller,
+# and to hidden files. (In this layout public/ holds only index.php.)
+RewriteCond %{REQUEST_URI} !^/index\.php$
+RewriteRule \.php$ - [F,L]
+RewriteRule (^|/)\. - [F,L]
+
+# Route API and admin URLs to the front controller.
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^(api/v1/.*|admin.*)$ index.php [L,QSA]
+
+# Security headers.
+<IfModule mod_headers.c>
+    Header set X-Content-Type-Options "nosniff"
+    Header set X-Frame-Options "DENY"
+    Header set Referrer-Policy "no-referrer"
+</IfModule>
+
+# Never list directory contents.
+Options -Indexes
