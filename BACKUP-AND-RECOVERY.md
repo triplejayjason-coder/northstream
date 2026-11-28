@@ -9,7 +9,7 @@ not a backup.
 | Item | Method | Schedule | Location |
 |---|---|---|---|
 | Full hosting account (files + databases + email) | JetBackup 5 (cPanel) | Automatic (WHC) + on-demand before releases | WHC S3 / JetBackup storage |
-| NorthStream MySQL database | `mysqldump` via cron to a location outside the web root | Daily (set up once the database exists) | `/home/xdhb2564/northstream-backups/` (outside any web root) |
+| NorthStream MySQL database | `mysqldump` via cron to a location outside the web root | Daily 02:00 server time (set up 2026-11-28) | `/home/xdhb2564/northstream-backups/` (outside any web root) |
 | Backend code + app source | Private Git repository | Every change committed; releases tagged | Private Git remote (to be connected — see below) |
 | Release APKs | Versioned archive | Every release | Host archive (outside web root) + owner's local archive |
 | Release keystore | Encrypted backup, two owner-held locations | On creation + after any key change | Owner-held (never in Git, never on the host) |
@@ -17,13 +17,30 @@ not a backup.
 ## Restore procedures
 
 - **Database:** `mysql <database> < <latest dump>` after creating the empty
-  database; verify row counts against the pre-restore log.
+  database; verify row counts against the pre-restore log. **Restore test
+  still owed before M2 counts** — the backup mechanism is proven (test dump
+  verified 2026-11-28), the restore itself has not been tested yet.
 - **Backend files:** restore from JetBackup or from Git (`git checkout <tag>`).
 - **App:** reinstall the archived APK for the required version; restore
   settings/favorites from the user's backup/restore file.
 - **Signing key:** restore the encrypted keystore backup to the build
   machine, verify with a test signing (`apksigner verify` on a test build),
   and record the restore in the progress ledger.
+
+## Database backup — as set up (2026-11-28)
+
+- Script: `/home/xdhb2564/northstream-config/backup-db.php` (765 bytes, 0600,
+  `php -l` clean). Reads credentials from `config.php` at runtime — the
+  password is in neither the script nor the cron line.
+- Cron: daily 02:00 server time,
+  `/usr/local/bin/php /home/xdhb2564/northstream-config/backup-db.php`
+  (PHP 8.3.37), confirmed listed in cPanel Cron Jobs.
+- Retention: 14 days. Log: one line per run in
+  `/home/xdhb2564/northstream-backups/backup-db.log`.
+- Test run 2026-11-28 14:40 UTC: `SUCCESS
+  northstream-2026-11-28-1440.sql.gz 488 bytes`; `gzip -t` passes; header
+  confirms a real MariaDB mysqldump of `xdhb2564_northstream` (10.11.19).
+  Small because the database has no tables yet (0 CREATE TABLE statements).
 
 ## Signing key — handling and recovery
 
