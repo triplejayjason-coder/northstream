@@ -87,9 +87,11 @@ by the API.
 
 ### M2.5 First APK installed on the owner's Fire TV
 
-- **Status:** APK hosted, install pending on the owner (2026-11-28 13:45 CST).
+- **Status:** APK hosted, install FAILED on the TV — package not registered (2026-11-28 ~15:20 CST). Diagnosis in progress.
 - **Evidence:** NorthStream-v0.1.0.apk hosted at https://northstream.goat-tees.ca/NorthStream-v0.1.0.apk (8,429,303 bytes, 0644, SHA-256 fd313c9f… — parent-verified via curl: HTTP 200, hash matches the token build). Downloader code 8400824 (aftv.news/8400824). Nothing else changed on the host.
-- **Still owed:** owner installs via Downloader code 8400824, then the on-TV checks: launch from GOAT Launcher v2, Home returns to GOAT, reopen with playback recovery, D-pad throughout, app discovery, reboot test (§8.2, §8.4).
+- **Install attempt:** owner reports the APK appears to go through the Downloader install flow but the package is nowhere afterwards — not in GOAT Launcher v2, not in Settings → Applications → Manage Installed Applications.
+- **Manifest forensics (parent, 2026-11-28):** package ca.goattees.northstream v0.1.0/1; MainActivity exported=true with BOTH ACTION_MAIN + CATEGORY_LEANBACK_LAUNCHER and ACTION_MAIN + CATEGORY_LAUNCHER; banner present; permissions INTERNET/ACCESS_NETWORK_STATE/RECEIVE_BOOT_COMPLETED; native code all four ABIs (arm64-v8a, armeabi-v7a, x86, x86_64); minSdk 21/targetSdk 34; signing v1+v2 verified. Differential vs GOAT Launcher v2 (installed fine on this TV): identical required features (leanback required=true, touchscreen not-required, screen.landscape), identical SDK range, identical ABI set, same dynamic-receiver permission pattern. The manifest is NOT the cause — whether the installer completed or silently rejected registration can only be settled by the TV's package-manager output.
+- **Still owed:** owner runs the ADB diagnostics (Bugjaeger: `pm list packages | grep northstream`, `pm path`, `dumpsys package`, and `pm install -r` on the downloaded APK to capture the exact failure reason) and reports the output. No rebuild until the TV's error is known.
 
 ### M2.6 Playback demo on an authorized test source + M2 evidence report
 
