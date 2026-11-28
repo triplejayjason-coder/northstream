@@ -16,8 +16,8 @@ android {
         applicationId = "ca.goattees.northstream"
         minSdk = 21
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
 
         // Read-only public API token (see plan §14: an APK secret is not
         // confidential — this token grants read-only access to public data
@@ -106,6 +106,18 @@ dependencies {
     // AndroidView — see PlayerScreen).
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.4.1")
+
+    // Stream-format modules (v0.1.1 fix): DefaultMediaSourceFactory loads
+    // these lazily by reflection — without them the app launches but the
+    // first setMediaItem() with an .m3u8/.mpd/.ism/RTSP URL throws
+    // IllegalStateException (ClassNotFoundException) and the app dies.
+    // HLS is the crash that was hit on the reference device; DASH,
+    // SmoothStreaming and RTSP are added now so the same crash class
+    // cannot recur for those sources.
+    implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
+    implementation("androidx.media3:media3-exoplayer-dash:1.4.1")
+    implementation("androidx.media3:media3-exoplayer-smoothstreaming:1.4.1")
+    implementation("androidx.media3:media3-exoplayer-rtsp:1.4.1")
 
     // API client. Retrofit is NOT in the offline closure (plan §15
     // deviation): OkHttp is used directly instead.
