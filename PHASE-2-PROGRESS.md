@@ -27,8 +27,12 @@ by the API.
 
 ### M2.2 Git repo, build environment, backup/recovery, keystore
 
-- **Status:** in progress — local repository and documents being established.
-- **Evidence:** (pending)
+- **Status:** in progress — local repository and documents established; remote + tested restore pending.
+- **Evidence (2026-11-28 08:03 CST):**
+  - Git repo initialized in `~/workspace/northstream/` (`main` branch), first commit `51fa69d` ("NorthStream Phase 2 start: project docs, build env, backup/recovery, progress ledger"). Keystore and signing properties verified NOT committed (covered by `.gitignore`, 0600 permissions).
+  - Documents written: `README.md`, `LICENSE` (proprietary), `SOURCES.md`, `BUILD-ENV.md`, `BACKUP-AND-RECOVERY.md`, `PHASE-2-PROGRESS.md`.
+  - Release keystore created: `northstream-release.keystore`, alias `northstream`, RSA 2048, SHA256withRSA, valid 2026-11-28 → 2054-04-15. SHA-256 fingerprint: `1E:95:5A:14:88:A7:49:75:56:93:85:D8:1B:05:6F:9A:26:8B:B4:04:96:FF:61:3A:0F:15:4B:73:21:96:61:EA`. Password in `northstream-signing.properties` (0600, not committed).
+  - Still owed: private Git remote connection (needs owner's GitHub account authorization); encrypted keystore backup in two owner-held locations with verification by test signing; database/backend backup cron (needs M2.1 database); clean-checkout build verification (needs the app, M2.4).
 
 ### M2.3 EPG feasibility test (seven acceptance criteria)
 
@@ -42,6 +46,7 @@ by the API.
 
 - **Status:** not started — begins after M2.1–M2.3.
 - **Evidence:** (pending)
+- **Note:** the player includes the Anti-Freeze / Playback Stability Engine (§8.1 of the plan) from the start — buffer profiles (Balanced default), stall detection, recovery ladder, backoff retry, network-change recovery, diagnostics log. No anti-freeze performance is claimed without measurement on the real Fire TV.
 
 ### M2.5 First APK installed on the owner's Fire TV
 
@@ -52,6 +57,7 @@ by the API.
 
 - **Status:** not started.
 - **Evidence:** (pending)
+- **Note:** stability is measured in this demo — buffering frequency, recovery time, memory use — on the real Fire TV (§8.1).
 
 ## Rules
 

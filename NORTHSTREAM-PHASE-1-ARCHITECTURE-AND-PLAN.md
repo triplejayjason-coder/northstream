@@ -208,12 +208,86 @@ Every feature below is mapped to a build phase with an honest feasibility note. 
 | Recording | Record an unencrypted live stream to local device storage, scheduled or immediate | 10 (explicit hardware-tested milestone) | Highest-risk feature. Fire OS restricts background execution and device storage is limited (the owner's TV has ~22.5 GB free). Only unencrypted HLS can be recorded; DRM streams cannot. **Recording is not complete until evidence is provided** from the real Fire TV: storage permissions, recording, scheduling, interruptions, storage management and playback (§17 Phase 10). If the device cannot sustain it, recording is cut, not faked. |
 | Parental controls | PIN lock on categories/channels; locked content hidden or PIN-gated; PIN set/change in settings | 7 | On-device PIN (never sent to the backend). |
 | Player settings | Audio/subtitle track selection, playback speed, aspect ratio, buffer/retry behaviour, hardware vs software decoding preference where ExoPlayer allows | 6 | ExoPlayer-native; expose what the player actually supports. |
+| Anti-Freeze / Playback Stability Engine | Buffer profiles, stall detection, automatic recovery, backoff retry, network-change recovery, HLS adaptive bitrate, watchdog, diagnostics | 2 (architecture + Balanced default), 6 (tuning + measurement) | Built into the player from the start, not bolted on. Profiles are real Media3 `DefaultLoadControl` settings (§8.1). Early testing measures buffering frequency, recovery time, memory use and stability on the real Fire TV. No anti-freeze performance is claimed without measurement. |
 | VOD | Movies browser with posters, details, playback | 7 | Backend catalogue (§12); app-native UI. |
 | Series | Series browser with seasons and episodes, continue-watching position | 8 | Requires the series data model in `vod_items` and a series UI. |
 | Backup / restore | Export settings, favorites, channel order and hidden state as one JSON file; import it back | 7 | Same pattern as GOAT Launcher/Couchy backup (single JSON to Downloads). No account, no cloud. |
 | Personalization | Themes, home layout (rows/grid), accent, clock/date format, wallpaper | 7 | App-side only. |
 | Content refresh | Channels, EPG and VOD refresh from the backend independently of app updates | 6 | API + on-device cache; refresh on launch, best-effort in background. |
 | In-app updating | Own update screen: check, download, validate, install (§9) | 6 | Mandatory (§9). |
+
+### 8.1 Anti-Freeze / Playback Stability Engine (mandatory)
+
+Anti-freeze and playback stability are core product requirements, engineered
+into the native playback architecture from Phase 2 — not added as a cosmetic
+setting later. Every mechanism below is a real Media3/ExoPlayer capability.
+
+- **Buffer configuration (real `DefaultLoadControl`):** profiles are concrete
+  `setBufferDurationsMs(minBufferMs, maxBufferMs, bufferForPlaybackMs, bufferForPlaybackAfterRebufferMs)`
+  values, plus `setTargetBufferBytes` and `setPrioritizeTimeOverSizeThresholds`
+  where they apply. No profile promises anything the LoadControl cannot do.
+  - **Balanced (default):** minBuffer 30,000 ms, maxBuffer 50,000 ms,
+    bufferForPlayback 2,500 ms, bufferForPlaybackAfterRebuffer 5,000 ms.
+    Sensible default for normal use.
+  - **Stability:** minBuffer 60,000 ms, maxBuffer 120,000 ms,
+    bufferForPlayback 5,000 ms, bufferForPlaybackAfterRebuffer 10,000 ms;
+    larger target buffer. Applied only where hardware, stream type and memory
+    permit — the app checks available memory and falls back to Balanced if
+    the device cannot sustain the larger buffers.
+  - **Low Latency:** minBuffer 10,000 ms, maxBuffer 15,000 ms,
+    bufferForPlayback 1,000 ms, bufferForPlaybackAfterRebuffer 2,000 ms.
+    Only where the stream and playback conditions support it (live edge,
+    low-latency HLS); it does not create low latency on a stream that cannot
+    provide it.
+- **Stall / freeze detection:** `Player.Listener` on playback state
+  (`STATE_BUFFERING`), `AnalyticsListener` events, and a position watchdog:
+  while the player reports playing, a periodic check compares
+  `currentPosition` against its last value; no advancement for a threshold
+  (e.g. 5 s) while playing is a freeze. Buffering duration is timed.
+- **Automatic recovery — controlled ladder, cheapest first:** (1) seek to the
+  live edge / small forward seek; (2) re-prepare the same `MediaSource`;
+  (3) build a new `MediaSource` for the same stream; (4) recreate the player —
+  last resort only, with a cap. The player is never destroyed and recreated
+  as the first response, and repeated recreation is prevented by the cap.
+- **Reconnect and retry with backoff:** a custom `LoadErrorHandlingPolicy` —
+  exponential backoff with jitter, capped (first retry ~1 s, doubling to a
+  30 s cap), with a maximum retry count per error type. Transient errors
+  (timeouts, 5xx, connection reset) are retried; permanent errors (404,
+  unsupported format, DRM) are not. Retries stop when the user navigates
+  away. Total attempts and total retry time are capped so the app never
+  hammers a source with excessive retry requests.
+- **Network change detection:** `ConnectivityManager.NetworkCallback` — on
+  connectivity loss the player stops retrying into a dead network and shows
+  a clear state; on connectivity return it resumes (re-prepare if needed)
+  instead of spinning.
+- **HLS adaptive bitrate:** where the source provides a multi-variant HLS
+  playlist, `DefaultTrackSelector` with ExoPlayer's adaptive track selection
+  (bandwidth measured by `DefaultBandwidthMeter`) switches variants as
+  conditions change. Where the source is a single-variant playlist there is
+  nothing to adapt — the app does not claim ABR there.
+- **Playback watchdog and controlled player recovery:** a watchdog runs while
+  playback is active; if buffering exceeds a threshold (e.g. 15 s) or the
+  position stalls, it walks the recovery ladder step by step and logs each
+  step. It never loops the ladder without a cap.
+- **Transient error handling:** common transient network and stream errors
+  (timeouts, resets, 5xx, brief segment failures, HLS playlist fetch
+  failures) are handled by the retry policy and the watchdog; permanent
+  errors surface to the user with a clear message instead of an endless
+  spinner.
+- **Diagnostics and logging:** `AnalyticsListener` records rebuffer events
+  (with duration), load errors, track changes (ABR switches), retry counts
+  and recovery actions, in a bounded on-device diagnostics log viewable in
+  Settings. The log is the evidence for stability claims.
+- **User settings:** Settings → Playback exposes the buffer profile
+  (Balanced / Stability / Low Latency) and stability toggles, persisted in
+  DataStore, with Balanced as the default. The Stability profile is offered
+  only where the device can sustain it.
+- **Testing and claims:** early playback testing (Phase 2 exit + Phase 6
+  tuning) measures buffering frequency, recovery time, memory use and
+  stability on the owner's actual Fire TV. **No anti-freeze performance is
+  claimed without that measurement.** The goal is to minimize unnecessary
+  buffering, freezing and manual channel restarts while respecting the
+  limitations of the source, network and device.
 
 ## 9. In-app updating — mandatory architecture requirement
 
@@ -399,7 +473,7 @@ PHP cURL only — no ffmpeg, no binaries. Each check is cheap and bounded; the q
 ### Phase 2 — Foundation (backend + app playback foundation)
 - **Goal:** working backend skeleton, working app skeleton, and a channel playing on the real Fire TV.
 - **Backend deliverables:** subdomain `northstream.goat-tees.ca` created and isolated (§16); database schema (§5) created; admin login (one admin user, hashed password); dashboard shell showing real counts (zeros at first); settings page; structured logging; `SOURCES.md`, `LICENSE` (proprietary) and `LICENSES.md` files; read-only API v1 skeleton (channels endpoint, version endpoint) with the authentication model of §14; stream approval boundary implemented (imported streams default unapproved/disabled; API serves approved-only); private Git repository created; `BUILD-ENV.md` written and a clean-checkout build verified; database and backend backup procedures in place with a tested restore; release keystore created with encrypted backup in two owner-held locations and written recovery instructions (§16.5).
-- **App deliverables:** project created (Kotlin, Compose for TV, Media3, targetSdk 34); home screen skeleton; ExoPlayer playback of a hardcoded test stream; API client fetching the channel list from the backend; on-device cache (Room).
+- **App deliverables:** project created (Kotlin, Compose for TV, Media3, targetSdk 34); home screen skeleton; ExoPlayer playback of a hardcoded test stream; API client fetching the channel list from the backend; on-device cache (Room); player built with the Anti-Freeze / Playback Stability Engine (§8.1) from the start — buffer profiles with Balanced default, stall detection, recovery ladder, backoff retry, network-change recovery, diagnostics log.
 - **EPG feasibility test:** run the §10 grabber test in the cPanel Node environment and record pass/fail. (This test runs in Phase 2; its result decides the production EPG path. It does not block the playback foundation.)
 - **Exit test:** the app installs on the owner's Fire TV, fetches the (initially empty/small) channel list from the backend API, and plays a test channel end-to-end. No channel data is faked. The EPG test result is recorded either way. Recovery and version control (§16.5) are in place before the milestone counts.
 
@@ -424,8 +498,8 @@ PHP cURL only — no ffmpeg, no binaries. Each check is cheap and bounded; the q
 ### Phase 6 — Playback hardening, player settings, content refresh, in-app updating
 - **Goal:** the app is a reliable daily player that keeps itself current.
 - **Backend deliverables:** API caching and rate limiting hardened; version manifest endpoint live (`app_versions`); M3U/XMLTV static export (secondary) live.
-- **App deliverables:** player settings (audio/subtitle tracks, aspect, buffer/retry); content refresh on launch + background (WorkManager, best-effort); in-app update screen (§9.2) — check, download, SHA-256 validate, signature validate, install; playback error recovery and retry; early 2-stream MultiView feasibility probe (§8): two simultaneous ExoPlayer instances on the real Fire TV, measuring memory, decoder behaviour, navigation, audio selection and stability, with the results recorded — this probe sets the evidence-based limit for Phase 9; it does not ship the feature yet.
-- **Exit test:** on the owner's Fire TV — a channel plays, the guide populates, content refreshes, and a test update is detected, downloaded, validated and installed from the update screen. The 2-stream probe results are recorded with measurements. Any player behaviour TiviMate has that NorthStream lacks is documented, not assumed.
+- **App deliverables:** player settings (audio/subtitle tracks, aspect, buffer/retry); content refresh on launch + background (WorkManager, best-effort); in-app update screen (§9.2) — check, download, SHA-256 validate, signature validate, install; playback error recovery and retry; playback stability tuning: buffer profiles measured on the real TV (buffering frequency, recovery time, memory use, stability) and the Balanced default confirmed or adjusted on evidence (§8.1); early 2-stream MultiView feasibility probe (§8): two simultaneous ExoPlayer instances on the real Fire TV, measuring memory, decoder behaviour, navigation, audio selection and stability, with the results recorded — this probe sets the evidence-based limit for Phase 9; it does not ship the feature yet.
+- **Exit test:** on the owner's Fire TV — a channel plays, the guide populates, content refreshes, and a test update is detected, downloaded, validated and installed from the update screen. The 2-stream probe results are recorded with measurements. Stability measurements are recorded; no anti-freeze performance is claimed beyond what was measured (§8.1). Any player behaviour TiviMate has that NorthStream lacks is documented, not assumed.
 
 ### Phase 7 — VOD catalogue + parental controls + backup/restore + personalization
 - **Goal:** VOD in the app, plus the settings features that make it personal.
@@ -459,11 +533,11 @@ The owner's standing principle applies to every milestone: **we do not sign off 
 | Milestone | Acceptance evidence |
 |---|---|
 | M1 — Phase 1 finalized | This document approved by the owner. No code started. |
-| M2 — Playback foundation (Phase 2) | App installed on the owner's Fire TV; channel list fetched from the backend API; a test channel plays end-to-end. EPG grabber test result recorded (pass or fail, §10). Recovery and version control in place (§16.5): private Git repo, documented build environment with a verified clean-checkout build, tested database/backend restore, versioned APK archive started, signing key backed up with written recovery instructions. Approval boundary enforced: no unapproved stream is served by the API. |
+| M2 — Playback foundation (Phase 2) | App installed on the owner's Fire TV; channel list fetched from the backend API; a test channel plays end-to-end. Player implements the Anti-Freeze / Playback Stability Engine (§8.1) with the Balanced profile as default; no anti-freeze performance is claimed without measurement. EPG grabber test result recorded (pass or fail, §10). Recovery and version control in place (§16.5): private Git repo, documented build environment with a verified clean-checkout build, tested database/backend restore, versioned APK archive started, signing key backed up with written recovery instructions. Approval boundary enforced: no unapproved stream is served by the API. |
 | M3 — Catalogue live (Phase 3) | Real CA/US channel counts in the admin and the app; favorites/hide/reorder working on the TV; blocklist/NSFW exclusion verified by query, not by claim. |
 | M4 — Health proven (Phase 4) | A full health pass completed across cron runs; known-dead streams flagged; search works on the TV. |
 | M5 — Guide live (Phase 5) | EPG grid on the TV matches the backend guide for the chosen source; daily refresh completes without timeout. Grabber acceptance proven where applicable: execution through the selector and cron, retrieval, processing, output, persistence, recovery, and resource use within limits (§10). |
-| M6 — Self-maintaining player (Phase 6) | Content refresh + in-app update (detect → download → validate → install) demonstrated on the real TV. |
+| M6 — Self-maintaining player (Phase 6) | Content refresh + in-app update (detect → download → validate → install) demonstrated on the real TV. Playback stability measured on the real TV (buffering frequency, recovery time, memory use, stability) with results recorded; buffer profiles confirmed or adjusted on that evidence (§8.1). |
 | M7 — VOD + personal (Phase 7) | VOD browser plays an Archive title; PIN locking works; backup file restores on a fresh install. |
 | M8 — Series (Phase 8) | A series plays episode by episode with position remembered. |
 | M9 — Gated features (Phase 9) | MultiView and catch-up each pass their gate on the real TV with recorded evidence, or are recorded as cut with reasons. MultiView limits are evidence-based: 2-stream probe results from Phase 6, and 3–4 streams only with their own passing test. |
@@ -499,6 +573,9 @@ The 10 decisions in the header of this document are the standing decisions for N
 5. API security: secrets embedded in an APK are not confidential; public API is read-only public data with rate limiting; admin and public API strictly separated (§14).
 6. EPG feasibility acceptance: the Node grabber test must prove execution via selector and cron, retrieval, processing, output, persistence, recovery and acceptable resource use (§10, M5).
 7. Recovery and version control (Git, build environment, backups, APK archives, key backup/recovery) established before the first production milestone (§16.5, M2).
+
+**Anti-Freeze / Playback Stability Engine (owner, 2026-11-28) — mandatory, part of the approved architecture and feature roadmap:**
+The native playback architecture includes a dedicated stability engine (§8.1): real Media3/ExoPlayer buffer profiles (Balanced default, Stability, Low Latency), stall/freeze detection, automatic recovery on a controlled ladder, reconnect/retry with capped backoff, network-change detection and recovery, HLS adaptive bitrate where the source supports it, a playback watchdog, transient-error handling, and stability diagnostics and logging. User-configurable with sensible defaults. Early playback testing measures buffering frequency, recovery time, memory use and stability on the actual Fire TV. No anti-freeze performance is claimed without testing.
 
 **Still open (to be settled in Phase 2, not blockers for approval):**
 - Database name (e.g. `xdhb2564_northstream`) and the subdomain's document root path.
