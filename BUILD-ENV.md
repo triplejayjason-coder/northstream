@@ -8,20 +8,23 @@ Verified by a clean-checkout build before the first production milestone (M2).
 | Tool | Version | Notes |
 |---|---|---|
 | JDK | 17 | Same as GOAT Launcher v2 (JDK at `~/workspace/fire-tv-launcher/jdk17`) |
-| Gradle | 8.7 | Gradle daemon needs 1024m heap with matching `GRADLE_OPTS` |
+| Gradle | 8.9 (wrapper) | Proven by the GOAT Launcher v2 build and the NorthStream v0.1.0 build. Earlier notes said 8.7; the wrapper file is ground truth — 8.9. Gradle daemon IPC fails in this VM; builds must use `--no-daemon` with `GRADLE_OPTS` matching `gradle.properties` exactly (see below). |
 | Android Gradle Plugin | 8.5.2 | As used by GOAT Launcher v2 |
-| Kotlin | 2.0.20 | |
+| Kotlin | 2.0.20 | Gradle 8.9's embedded Kotlin is 1.9.23 — the closure was extended with `kotlin-stdlib:1.9.23` + `kotlin-reflect:1.9.23` on 2026-11-28 (it previously held only 1.9.22) |
 | Android SDK | (as installed for GOAT Launcher v2) | `compileSdk` / `targetSdk` 34 (Android 14, Fire OS 14) |
 | Android Studio | current stable | |
 | Dependency closure | `~/workspace/goat-launcher-v2/local-maven-repo/` | Offline closure from the GOAT Launcher v2 build; reuse it rather than re-resolving |
 
-Build command (from the `app/` directory):
+Build command (from the `app/` directory — the plain form does NOT work in this VM; use exactly this):
 
 ```sh
 export JAVA_HOME=~/workspace/fire-tv-launcher/jdk17
-export GRADLE_OPTS="-Xmx1024m"
-./gradlew assembleRelease
+export GRADLE_OPTS="-Xmx1024m -XX:MaxMetaspaceSize=256m -Dfile.encoding=UTF-8 -Djava.net.preferIPv4Stack=true"
+export GRADLE_USER_HOME=~/workspace/fire-tv-launcher/gradle-home
+./gradlew assembleRelease --offline --no-daemon --console=plain
 ```
+
+Notes: `--offline` (Java HTTPS stalls through the sandbox egress proxy, so every dependency must come from the local closure); `--no-daemon` (the Gradle daemon's IPC fails in this VM); `GRADLE_OPTS` must match `gradle.properties` `org.gradle.jvmargs` exactly or the launcher forks a single-use daemon anyway. The Gradle 8.9 distribution itself was seeded into the wrapper cache with curl.
 
 Release signing uses the NorthStream release keystore
 (`northstream-release.keystore`, 0600, in this directory — never committed,

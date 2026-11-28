@@ -58,9 +58,28 @@ by the API.
 
 ### M2.4 Android TV playback foundation (app)
 
-- **Status:** not started — begins after M2.1–M2.3.
-- **Evidence:** (pending)
+- **Status:** COMPLETE (code + signed APK built and verified, 2026-11-28 15:57 CST). Install on the reference TV and the playback demo are M2.5/M2.6 — still owed.
+- **Evidence:**
+  - App project at `~/workspace/northstream/app/` (package `ca.goattees.northstream`, version 0.1.0, versionCode 1, minSdk 21, targetSdk/compileSdk 34, leanback required). Files: Gradle setup copied from the proven GOAT Launcher v2 project; `MainActivity` (singleTask, state saved on pause/restored on resume, player released on stop); `BootReceiver` (boots only when the startup setting is on, default Off); `PlaybackEngine` (ExoPlayer + Anti-Freeze engine §8.1); `BufferProfiles` (Balanced 30k/50k/2.5k/5k, Stability 60k/120k/5k/10k, Low Latency 10k/15k/1k/2k — values verified in code); `RetryPolicy` (exponential backoff + jitter, 1 s doubling to 30 s cap, max 8 retries, permanent errors never retried); `ApiClient` (OkHttp, graceful offline handling); `ChannelCache` (SQLite); `SettingsStore` (DataStore); Home/Player/Settings screens (Compose for TV, 10-foot UI, D-pad).
+  - Build reproduced by the parent: `./gradlew assembleRelease --offline --no-daemon` → **BUILD SUCCESSFUL in 33s** (45 tasks up-to-date) with the documented command.
+  - APK: `app/app/build/outputs/apk/release/app-release.apk`, **8,429,261 bytes**, SHA-256 `b101620533afea8455b8e0c4eceb87ec4e382138967d07ea857ef4a2a8eb7f5a`.
+  - `apksigner verify`: **VERIFIES** (v1 true, v2 true, 1 signer). Signer cert SHA-256 `1e955a1488a74975569385d81b056f9a268bb40496ff613a0f154b73219661ea` — matches the recorded keystore fingerprint exactly.
+  - `aapt dump badging`: package `ca.goattees.northstream`, versionCode 1, versionName 0.1.0, sdkVersion 21, targetSdkVersion 34, leanback-launchable-activity MainActivity. **No CATEGORY_HOME** (grep count 0 in badging output; the only occurrence in the source manifest is an explanatory comment).
+  - `aapt dump xmltree`: `<queries>` block confirmed with both intents (LEANBACK_LAUNCHER + LAUNCHER); BootReceiver with BOOT_COMPLETED confirmed; merged permissions exactly INTERNET, ACCESS_NETWORK_STATE, RECEIVE_BOOT_COMPLETED — no QUERY_ALL_PACKAGES.
+  - Test stream hardcoded: `https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8` (public Mux player-test HLS). No iptv-org stream anywhere in the app code (the one grep hit is a comment: "NEVER an iptv-org stream — those are unapproved").
+  - Deviations from plan §15 (all deliberate, no new dependency): Room → plain SQLite (`SQLiteOpenHelper`) and Retrofit → OkHttp directly — neither is in the offline closure. Gradle is 8.9 (wrapper), not 8.7 — BUILD-ENV.md corrected. No minification in v0.1.0 (no proven R8 rules set for Compose-for-TV + Media3 yet). Closure addition (build tooling only): `kotlin-stdlib:1.9.23` + `kotlin-reflect:1.9.23` fetched into the shared closure. Stability-profile memory gate is a heuristic (memoryClass ≥ 256 MB) — must be confirmed on the Hisense in Phase 6. BootReceiver caveat: starting an activity from a boot receiver may be restricted by Fire OS 14 background-launch rules — needs the real-TV test.
+  - `.gitignore` fixed before committing: the original `app/build/` pattern did not cover the module build dir `app/app/build/` — 673 build intermediates would have been committed. Now `**/build/` + `.kotlin/`; verified by dry run (44 source files only, 0 build outputs).
 - **Note:** the player includes the Anti-Freeze / Playback Stability Engine (§8.1 of the plan) from the start — buffer profiles (Balanced default), stall detection, recovery ladder, backoff retry, network-change recovery, diagnostics log. No anti-freeze performance is claimed without measurement on the real Fire TV.
+
+### M2 backend skeleton (PHP 8.3)
+
+- **Status:** COMPLETE (code written, 2026-11-28). Deployment + schema application still owed (browser task / host steps).
+- **Evidence (verified by the parent):**
+  - `backend/schema.sql`: all 17 tables from plan §5, InnoDB, utf8mb4, FKs; `streams.status` DEFAULT 'disabled', `streams.approval_status` DEFAULT 'unapproved'; `app_versions.signer_cert_sha256` present.
+  - `backend/`: front controller (`public/index.php` + `.htaccess`), `src/` (Config with tolerant key aliases, Db PDO wrapper, Auth session auth with throttling, Csrf, Logger to `logs` table, RateLimiter file-based token bucket), `admin/` (login, dashboard with 10 live PDO counts, settings, logout), `config.example.php`, `DEPLOY.md`, `README.md` — 19 files.
+  - API v1: `GET /api/v1/channels` serves only approved+active streams (empty array when none — never faked); `GET /api/v1/version` returns the current `app_versions` row or `{"current": null, "message": "No version published yet"}`. Token via Bearer or `?token=`; 401 without it. No credentials in the repo.
+  - **Not verified:** PHP syntax — no `php` binary exists on this VM (`php -l` must run on the host at deploy time per DEPLOY.md step g). Schema, config keys, API behaviour and login flow are untested against a live database.
+  - Deploy steps owed: import schema.sql via phpMyAdmin; verify host config keys; create the one admin user via the DEPLOY.md host snippet (owner-chosen password); copy files to the subdomain docroot; rename /admin/ to a non-obvious path; run `php -l` + smoke tests.
 
 ### M2.5 First APK installed on the owner's Fire TV
 
