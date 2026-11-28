@@ -58,7 +58,7 @@ by the API.
 
 - **Status:** not started.
 - **Evidence:** (pending)
-- **Note:** install is tested on the reference device — Hisense 55E6SF Fire TV, Fire OS 14, device ID AFTCU9343B (§8.2). First install via Downloader, per the plan.
+- **Note:** install is tested on the reference device — Hisense 55E6SF Fire TV, Fire OS 14, device ID AFTCU9343B (§8.2). First install via Downloader, per the plan. Launch is from the custom launcher (GOAT Launcher v2) and Home returns to it (§8.4).
 
 ### M2.6 Playback demo on an authorized test source + M2 evidence report
 

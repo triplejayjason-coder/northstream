@@ -219,6 +219,7 @@ Every feature below is mapped to a build phase with an honest feasibility note. 
 | In-app updating | Own update screen: check, download, validate, install (§9) | 6 | Mandatory (§9). |
 | VPN Connection Monitor | VPN status indicator (Connected / Not Connected / Unknown) in the UI + detailed VPN/network status page in Settings | 7 | Detected via Android `NetworkCapabilities` transport info (§8.3). Status only — no control of third-party VPN apps. Never claims provider or server location unless reliably available. |
 | Startup Behavior | "Start NorthStream automatically at device startup" setting, default Off | 6 | Legitimate `BOOT_COMPLETED` receiver (§8.3). Fire TV OS may restrict it; fallback documented. Preserved across updates. |
+| Custom launcher compatibility | Launch, resume, return-to-home and playback lifecycle work from any launcher, including the user's custom launcher | 2 (lifecycle design), 6 (acceptance tests) | No stock-launcher assumptions; no `CATEGORY_HOME` filter — NorthStream is an app, not a launcher (§8.4). Tested from GOAT Launcher v2 on the reference device. |
 
 ### 8.1 Anti-Freeze / Playback Stability Engine (mandatory)
 
@@ -377,6 +378,46 @@ setting later. Every mechanism below is a real Media3/ExoPlayer capability.
 - The setting is stored in DataStore and preserved across app updates
   (app-private data survives updates; it is lost only on uninstall).
 - Both features are tested on the Hisense 55E6SF reference device (§8.2).
+
+### 8.4 Custom launcher compatibility (mandatory)
+
+NorthStream must be compatible with third-party/custom launchers used as the
+user's primary TV home screen, where Fire TV OS supports it. This is a
+usability requirement for the reference device, whose current home screen is
+the owner's own custom launcher, GOAT Launcher v2 (`com.goattees.launcher`,
+v2.0.0) — Amazon's stock launcher (`com.amazon.tv.launcher`) is disabled on
+that TV and the Home button lands on GOAT Launcher.
+
+- **Launch from any launcher:** NorthStream is launched by a standard
+  `ACTION_MAIN` + `CATEGORY_LAUNCHER` / `CATEGORY_LEANBACK_LAUNCHER` intent,
+  the same way any launcher starts any app. It must launch normally from
+  GOAT Launcher or any other launcher, with no special integration.
+- **No stock-launcher assumptions:** nothing in the app hard-codes Amazon's
+  stock launcher as the active home interface. The app never checks for,
+  depends on, or calls into `com.amazon.tv.launcher` (or any launcher).
+- **Lifecycle transitions:** `launchMode="singleTask"` so returning to the app
+  reuses the existing task; playback state (channel, position, EPG scroll
+  position) is saved on pause and restored on resume; `onNewIntent` is
+  handled. Leaving via Home and returning must work cleanly.
+- **Playback across transitions:** when the user leaves NorthStream with the
+  Home button, playback pauses and resources are released correctly (player
+  surface/decoder released on stop; no decoder held while in the background);
+  on return, playback restores from the saved state. D-pad navigation and
+  remote controls keep working after every transition.
+- **No interference:** NorthStream declares no `CATEGORY_HOME` intent filter,
+  never calls `set-home-activity`, never disables a launcher, and never
+  overlays or replaces the user's chosen launcher. It is an app, not a
+  launcher.
+- **Startup interplay:** the startup behavior setting (§8.3) must remain
+  compatible with legitimate launcher and Fire TV startup mechanisms. The
+  interaction between the custom launcher, the startup setting and the
+  playback lifecycle is tested, not assumed — if auto-start and the custom
+  launcher's own boot handling conflict, the fallback is documented.
+- **Acceptance tests (reference device, Phase 6):** launch NorthStream from
+  GOAT Launcher; press Home and confirm the custom launcher appears; reopen
+  NorthStream from the custom launcher and confirm playback recovers;
+  repeat with the startup setting on and off. NorthStream must not require
+  the Amazon stock launcher to function correctly.
 
 ## 9. In-app updating — mandatory architecture requirement
 
@@ -562,9 +603,9 @@ PHP cURL only — no ffmpeg, no binaries. Each check is cheap and bounded; the q
 ### Phase 2 — Foundation (backend + app playback foundation)
 - **Goal:** working backend skeleton, working app skeleton, and a channel playing on the real Fire TV.
 - **Backend deliverables:** subdomain `northstream.goat-tees.ca` created and isolated (§16); database schema (§5) created; admin login (one admin user, hashed password); dashboard shell showing real counts (zeros at first); settings page; structured logging; `SOURCES.md`, `LICENSE` (proprietary) and `LICENSES.md` files; read-only API v1 skeleton (channels endpoint, version endpoint) with the authentication model of §14; stream approval boundary implemented (imported streams default unapproved/disabled; API serves approved-only); private Git repository created; `BUILD-ENV.md` written and a clean-checkout build verified; database and backend backup procedures in place with a tested restore; release keystore created with encrypted backup in two owner-held locations and written recovery instructions (§16.5).
-- **App deliverables:** project created (Kotlin, Compose for TV, Media3, targetSdk 34); home screen skeleton; ExoPlayer playback of a hardcoded test stream; API client fetching the channel list from the backend; on-device cache (Room); player built with the Anti-Freeze / Playback Stability Engine (§8.1) from the start — buffer profiles with Balanced default, stall detection, recovery ladder, backoff retry, network-change recovery, diagnostics log.
+- **App deliverables:** project created (Kotlin, Compose for TV, Media3, targetSdk 34); home screen skeleton; ExoPlayer playback of a hardcoded test stream; API client fetching the channel list from the backend; on-device cache (Room); player built with the Anti-Freeze / Playback Stability Engine (§8.1) from the start — buffer profiles with Balanced default, stall detection, recovery ladder, backoff retry, network-change recovery, diagnostics log; launcher lifecycle handling (§8.4) — singleTask, state saved on pause and restored on resume, no stock-launcher assumptions, no CATEGORY_HOME filter.
 - **EPG feasibility test:** run the §10 grabber test in the cPanel Node environment and record pass/fail. (This test runs in Phase 2; its result decides the production EPG path. It does not block the playback foundation.)
-- **Exit test:** the app installs on the reference device (Hisense 55E6SF Fire TV, §8.2), fetches the (initially empty/small) channel list from the backend API, and plays a test channel end-to-end. App launch, D-pad navigation and channel switching are measured on the device and recorded. No channel data is faked. The EPG test result is recorded either way. Recovery and version control (§16.5) are in place before the milestone counts.
+- **Exit test:** the app installs on the reference device (Hisense 55E6SF Fire TV, §8.2), launches from the custom launcher (GOAT Launcher v2) and returns to it via Home, fetches the (initially empty/small) channel list from the backend API, and plays a test channel end-to-end. App launch, D-pad navigation and channel switching are measured on the device and recorded. No channel data is faked. The EPG test result is recorded either way. Recovery and version control (§16.5) are in place before the milestone counts.
 
 ### Phase 3 — Channel database, source management, importers, duplicate detection (backend) + favorites, sources, channel management (app)
 - **Goal:** a real curated catalogue in the app, manageable in the admin.
@@ -588,7 +629,7 @@ PHP cURL only — no ffmpeg, no binaries. Each check is cheap and bounded; the q
 - **Goal:** the app is a reliable daily player that keeps itself current.
 - **Backend deliverables:** API caching and rate limiting hardened; version manifest endpoint live (`app_versions`); M3U/XMLTV static export (secondary) live.
 - **App deliverables:** player settings (audio/subtitle tracks, aspect, buffer/retry); content refresh on launch + background (WorkManager, best-effort); in-app update screen (§9.2) — check, download, SHA-256 validate, signature validate, install; playback error recovery and retry; playback stability tuning: buffer profiles measured on the real TV (buffering frequency, recovery time, memory use, stability) and the Balanced default confirmed or adjusted on evidence (§8.1); early 2-stream MultiView feasibility probe (§8): two simultaneous ExoPlayer instances on the real Fire TV, measuring memory, decoder behaviour, navigation, audio selection and stability, with the results recorded — this probe sets the evidence-based limit for Phase 9; it does not ship the feature yet. Startup behavior setting (default Off, legitimate BOOT_COMPLETED receiver, fallback documented — §8.3).
-- **Exit test:** on the owner's Fire TV — a channel plays, the guide populates, content refreshes, and a test update is detected, downloaded, validated and installed from the update screen. The 2-stream probe results are recorded with measurements. Stability measurements are recorded; no anti-freeze performance is claimed beyond what was measured (§8.1). Any player behaviour TiviMate has that NorthStream lacks is documented, not assumed.
+- **Exit test:** on the owner's Fire TV — a channel plays, the guide populates, content refreshes, and a test update is detected, downloaded, validated and installed from the update screen. The 2-stream probe results are recorded with measurements. Stability measurements are recorded; no anti-freeze performance is claimed beyond what was measured (§8.1). Custom-launcher transitions are tested: launch from GOAT Launcher, Home returns to it, reopen with playback recovery, and the startup setting interplay (§8.4). Any player behaviour TiviMate has that NorthStream lacks is documented, not assumed.
 
 ### Phase 7 — VOD catalogue + parental controls + backup/restore + personalization
 - **Goal:** VOD in the app, plus the settings features that make it personal.
@@ -622,11 +663,11 @@ The owner's standing principle applies to every milestone: **we do not sign off 
 | Milestone | Acceptance evidence |
 |---|---|
 | M1 — Phase 1 finalized | This document approved by the owner. No code started. |
-| M2 — Playback foundation (Phase 2) | App installed on the reference device (Hisense 55E6SF Fire TV, §8.2); channel list fetched from the backend API; a test channel plays end-to-end. Launch, navigation and channel switching measured on the device. Player implements the Anti-Freeze / Playback Stability Engine (§8.1) with the Balanced profile as default; no anti-freeze performance is claimed without measurement. EPG grabber test result recorded (pass or fail, §10). Recovery and version control in place (§16.5): private Git repo, documented build environment with a verified clean-checkout build, tested database/backend restore, versioned APK archive started, signing key backed up with written recovery instructions. Approval boundary enforced: no unapproved stream is served by the API. |
+| M2 — Playback foundation (Phase 2) | App installed on the reference device (Hisense 55E6SF Fire TV, §8.2); launched from the custom launcher (GOAT Launcher v2) and returns to it via Home; channel list fetched from the backend API; a test channel plays end-to-end. Launch, navigation and channel switching measured on the device. Player implements the Anti-Freeze / Playback Stability Engine (§8.1) with the Balanced profile as default; no anti-freeze performance is claimed without measurement. EPG grabber test result recorded (pass or fail, §10). Recovery and version control in place (§16.5): private Git repo, documented build environment with a verified clean-checkout build, tested database/backend restore, versioned APK archive started, signing key backed up with written recovery instructions. Approval boundary enforced: no unapproved stream is served by the API. |
 | M3 — Catalogue live (Phase 3) | Real CA/US channel counts in the admin and the app; favorites/hide/reorder working on the TV; blocklist/NSFW exclusion verified by query, not by claim. |
 | M4 — Health proven (Phase 4) | A full health pass completed across cron runs; known-dead streams flagged; search works on the TV. |
 | M5 — Guide live (Phase 5) | EPG grid on the TV matches the backend guide for the chosen source; daily refresh completes without timeout. Grabber acceptance proven where applicable: execution through the selector and cron, retrieval, processing, output, persistence, recovery, and resource use within limits (§10). |
-| M6 — Self-maintaining player (Phase 6) | Content refresh + in-app update (detect → download → validate → install) demonstrated on the real TV. Playback stability measured on the real TV (buffering frequency, recovery time, memory use, stability) with results recorded; buffer profiles confirmed or adjusted on that evidence (§8.1). Startup behavior setting present (default Off), preserved across updates, fallback documented (§8.3). |
+| M6 — Self-maintaining player (Phase 6) | Content refresh + in-app update (detect → download → validate → install) demonstrated on the real TV. Playback stability measured on the real TV (buffering frequency, recovery time, memory use, stability) with results recorded; buffer profiles confirmed or adjusted on that evidence (§8.1). Startup behavior setting present (default Off), preserved across updates, fallback documented (§8.3). Custom-launcher transitions tested: launch from GOAT Launcher, Home return, reopen with playback recovery, startup interplay (§8.4). |
 | M7 — VOD + personal (Phase 7) | VOD browser plays an Archive title; PIN locking works; backup file restores on a fresh install. VPN monitor shows Connected / Not Connected / Unknown correctly on the reference device, with the Settings status page; no provider or location claimed without reliable evidence (§8.3). |
 | M8 — Series (Phase 8) | A series plays episode by episode with position remembered. |
 | M9 — Gated features (Phase 9) | MultiView and catch-up each pass their gate on the real TV with recorded evidence, or are recorded as cut with reasons. MultiView limits are evidence-based: 2-stream probe results from Phase 6, and 3–4 streams only with their own passing test. |
@@ -675,6 +716,9 @@ The primary development and testing device is confirmed as his actual television
 **VPN Connection Monitor + Startup Behavior (owner, 2026-11-28) — part of the feature roadmap (§8.3):**
 1. VPN monitor (Phase 7): visible status indicator (Connected / Not Connected / Unknown) plus a detailed VPN/network status page in Settings, detected via Android `NetworkCapabilities` transport info; VPN connectivity distinguished from plain internet connectivity; refreshed on network change, app resume and monitoring intervals; provider/server location never claimed unless reliably available; an explanation when the status cannot be determined; status monitoring only — no control, disconnection or manipulation of third-party VPN apps.
 2. Startup behavior (Phase 6): "Start NorthStream automatically at device startup" setting, default Off, via the legitimate `BOOT_COMPLETED` receiver, with a clear explanation that Fire TV OS may restrict it, a documented fallback, no interference with system startup/launcher/other apps, and the setting preserved across app updates. Both tested on the Hisense 55E6SF reference device.
+
+**Custom launcher compatibility (owner, 2026-11-28) — mandatory, part of reference-device acceptance testing (§8.4):**
+NorthStream must launch normally from a third-party/custom launcher and must not require the Amazon stock launcher to function. No hard-coded assumptions that Amazon's stock launcher is the active home; correct handling of launch, resume, return-to-home and activity lifecycle transitions; D-pad navigation keeps working; playback behaves correctly when the user leaves via Home and returns; resources released and restored correctly during launcher transitions; no interference with, overriding or replacement of the user's chosen launcher; startup behavior compatible with legitimate launcher and Fire TV startup mechanisms. Tested on the Hisense 55E6SF from the device's actual custom launcher, GOAT Launcher v2 (Amazon's stock launcher is disabled on that TV): launch from it, return to it, reopen with playback recovery, and the startup-setting interplay.
 
 **Still open (to be settled in Phase 2, not blockers for approval):**
 - Database name (e.g. `xdhb2564_northstream`) and the subdomain's document root path.
