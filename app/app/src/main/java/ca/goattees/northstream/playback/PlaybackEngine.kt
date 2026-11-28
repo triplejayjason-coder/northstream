@@ -1,0 +1,558 @@
+package ca.goattees.northstream.playback
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.view.SurfaceView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import ca.goattees.northstream.data.ChannelCache
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+
+/**
+ * Playback engine with the Anti-Freeze / Playback Stability Engine (§8.1)
+ * built in from the start.
+ *
+ * - Buffer profiles are real DefaultLoadControl values (see BufferProfile).
+ * - Stall/freeze detection: Player.Listener on playback state + a position
+ *   watchdog (currentPosition checked every 2 s while playing; no
+ *   advancement for 5 s = freeze; buffering timed, 15 s threshold).
+ * - Recovery ladder, cheapest first: seek to live edge → re-prepare the
+ *   same MediaSource → build a new MediaSource → recreate the player
+ *   (last resort only, capped at 2 recreations per playback session).
+ * - Custom LoadErrorHandlingPolicy: exponential backoff with jitter, first
+ *   retry ~1 s doubling to a 30 s cap; transient errors retried, permanent
+ *   errors not retried; retries stop when the user navigates away.
+ * - NetworkCallback: on loss stop retrying and show an offline state; on
+ *   return resume (re-prepare if needed).
+ * - HLS adaptive bitrate via DefaultTrackSelector + DefaultBandwidthMeter
+ *   where the source provides a multi-variant playlist. A single-variant
+ *   source has nothing to adapt — no ABR is claimed there.
+ * - Diagnostics: AnalyticsListener records rebuffer events (with duration),
+ *   load errors, track changes, retry counts and recovery actions into a
+ *   bounded on-device log (SQLite, max ~200 entries) viewable in Settings.
+ *
+ * Video surface: plain SurfaceView via player.setVideoSurfaceView()
+ * (media3-ui is NOT in the offline closure — deliberately not depended on).
+ */
+data class PlaybackUiState(
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val isOffline: Boolean = false,
+    val errorMessage: String? = null,
+    val rebufferCount: Int = 0,
+    val recoveryStep: String? = null,
+    val bitrateKbps: Long = 0,
+    val positionMs: Long = 0,
+    val durationMs: Long = 0
+)
+
+class PlaybackEngine(
+    private val context: Context,
+    private val cache: ChannelCache,
+    initialProfile: BufferProfile
+) {
+    companion object {
+        /** Public Mux player-test HLS, multi-variant so ABR is exercised.
+         * NEVER an iptv-org stream — those are unapproved. */
+        const val TEST_STREAM_URL = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
+
+        private const val WATCHDOG_INTERVAL_MS = 2_000L
+        private const val FREEZE_THRESHOLD_MS = 5_000L
+        private const val BUFFERING_THRESHOLD_MS = 15_000L
+        private const val MAX_PLAYER_RECREATIONS_PER_SESSION = 2
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val _uiState = MutableStateFlow(PlaybackUiState())
+    val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
+
+    private val retryPolicy = NorthStreamRetryPolicy().also { policy ->
+        policy.onRetry = { error, delayMs, attempt ->
+            log("retry", "Retry #$attempt in ${delayMs}ms: ${error.message}")
+        }
+    }
+
+    private var player: ExoPlayer? = null
+    private var trackSelector: DefaultTrackSelector? = null
+    private var bandwidthMeter: DefaultBandwidthMeter? = null
+    private var mediaSourceFactory: DefaultMediaSourceFactory? = null
+    private var surfaceView: SurfaceView? = null
+
+    private var currentUrl: String? = null
+    private var currentProfile: BufferProfile = initialProfile
+    private var resolvedProfile: BufferProfile =
+        BufferProfile.resolveRequested(initialProfile, context)
+
+    private var watchdogJob: Job? = null
+    private var lastPositionMs: Long = -1L
+    private var frozenMs: Long = 0L
+    private var bufferingSinceMs: Long = 0L
+    private var bufferingStartLogged = false
+    private var rebufferCount = 0
+    private var recoveryInFlight = false
+    private var recoveryStepIndex = 0
+    private var recreationsThisSession = 0
+    private var hasPlayedOnce = false
+
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var networkAvailable = true
+
+    /** Current stream URL, if any — used by MainActivity to save/restore playback state. */
+    val currentStreamUrl: String? get() = currentUrl
+
+    /** Current playback position — used by MainActivity to save/restore playback state. */
+    val currentPositionMs: Long get() = player?.currentPosition ?: 0L
+
+    /** Whether playback is currently running — used by MainActivity to save/restore playback state. */
+    val isPlayingNow: Boolean get() = player?.isPlaying == true
+
+    private val analyticsListener = object : AnalyticsListener {
+        override fun onPlaybackStateChanged(
+            eventTime: AnalyticsListener.EventTime, state: Int
+        ) {
+            updateState { it.copy(isBuffering = state == Player.STATE_BUFFERING) }
+            if (state == Player.STATE_BUFFERING) {
+                if (bufferingSinceMs == 0L) {
+                    bufferingSinceMs = System.currentTimeMillis()
+                    bufferingStartLogged = true
+                }
+            } else {
+                if (bufferingStartLogged && bufferingSinceMs != 0L) {
+                    val duration = System.currentTimeMillis() - bufferingSinceMs
+                    if (hasPlayedOnce && duration > 0) {
+                        rebufferCount++
+                        log("rebuffer", "Rebuffered for ${duration}ms (count $rebufferCount)")
+                        updateState { it.copy(rebufferCount = rebufferCount) }
+                    }
+                    bufferingSinceMs = 0L
+                    bufferingStartLogged = false
+                }
+            }
+            if (state == Player.STATE_READY) hasPlayedOnce = true
+        }
+
+        override fun onLoadError(
+            eventTime: AnalyticsListener.EventTime,
+            loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
+            mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData,
+            error: java.io.IOException,
+            wasCanceled: Boolean
+        ) {
+            log("load_error", "${error.javaClass.simpleName}: ${error.message}")
+        }
+
+        override fun onDownstreamFormatChanged(
+            eventTime: AnalyticsListener.EventTime,
+            mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData
+        ) {
+            val format = mediaLoadData.trackFormat
+            if (format != null) {
+                log(
+                    "track_change",
+                    "Track: ${format.width}x${format.height} @ ${format.bitrate / 1000} kbps" +
+                        " (${format.sampleMimeType ?: "unknown"})"
+                )
+            }
+        }
+
+        override fun onBandwidthEstimate(
+            eventTime: AnalyticsListener.EventTime,
+            totalLoadTimeMs: Int,
+            totalBytesLoaded: Long,
+            bitrateEstimate: Long
+        ) {
+            // Round to reduce UI churn; 0 means "no estimate yet".
+            val kbps = (bitrateEstimate / 50_000) * 50
+            updateState { it.copy(bitrateKbps = kbps) }
+        }
+
+        override fun onDroppedVideoFrames(
+            eventTime: AnalyticsListener.EventTime,
+            droppedFrames: Int,
+            elapsedMs: Long
+        ) {
+            if (droppedFrames > 0) {
+                log("dropped_frames", "Dropped $droppedFrames frames over ${elapsedMs}ms")
+            }
+        }
+    }
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            updateState { it.copy(isPlaying = isPlaying) }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val message = error.message ?: error.javaClass.simpleName
+            log("player_error", "${error.errorCodeName}: $message")
+            updateState { it.copy(errorMessage = message) }
+            // The retry policy / watchdog own recovery from here; the player
+            // sits in STATE_IDLE until the ladder re-prepares it.
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_READY) {
+                updateState { it.copy(errorMessage = null) }
+                // Playback recovered — reset the ladder so a later stall
+                // starts cheap again.
+                recoveryStepIndex = 0
+                recoveryInFlight = false
+                updateState { it.copy(recoveryStep = null) }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ API
+
+    fun attachSurface(view: SurfaceView) {
+        surfaceView = view
+        player?.setVideoSurfaceView(view)
+    }
+
+    fun detachSurface() {
+        player?.setVideoSurfaceView(null)
+        surfaceView = null
+    }
+
+    /** Start playing a URL (a new playback session: counters reset). */
+    fun play(url: String) {
+        currentUrl = url
+        recreationsThisSession = 0
+        recoveryStepIndex = 0
+        recoveryInFlight = false
+        hasPlayedOnce = false
+        rebufferCount = 0
+        updateState {
+            it.copy(errorMessage = null, rebufferCount = 0, recoveryStep = null)
+        }
+        retryPolicy.retriesAllowed = true
+        ensurePlayer()
+        val item = MediaItem.fromUri(url)
+        player?.setMediaItem(item)
+        player?.prepare()
+        player?.play()
+        startWatchdog()
+        registerNetworkCallback()
+    }
+
+    fun pause() {
+        player?.pause()
+    }
+
+    fun resume() {
+        player?.play()
+    }
+
+    fun stop() {
+        retryPolicy.retriesAllowed = false
+        stopWatchdog()
+        player?.stop()
+        updateState { it.copy(isPlaying = false) }
+    }
+
+    /**
+     * Apply a new buffer profile. LoadControl is fixed at player build, so
+     * a live player is rebuilt (preserving URL + position) when a stream is
+     * loaded; otherwise the profile is just stored for the next build.
+     */
+    fun applyBufferProfile(profile: BufferProfile) {
+        val resolved = BufferProfile.resolveRequested(profile, context)
+        if (resolved != currentProfile.resolved(requested = profile)) {
+            // resolveRequested fell back — record it.
+            if (resolved != profile) {
+                log("buffer_profile", "Stability profile not sustainable on this device; fell back to Balanced")
+            }
+        }
+        currentProfile = profile
+        resolvedProfile = resolved
+        val url = currentUrl ?: return
+        val position = player?.currentPosition ?: 0L
+        val wasPlaying = player?.isPlaying == true
+        rebuildPlayer()
+        player?.setMediaItem(MediaItem.fromUri(url))
+        player?.prepare()
+        if (position > 0) player?.seekTo(position)
+        if (wasPlaying) player?.play()
+        log("buffer_profile", "Buffer profile applied: ${resolved.label}")
+    }
+
+    /** Release the player surface/decoder (called from Activity.onStop). */
+    fun releasePlayer() {
+        stopWatchdog()
+        retryPolicy.retriesAllowed = false
+        player?.removeListener(playerListener)
+        player?.removeAnalyticsListener(analyticsListener)
+        player?.release()
+        player = null
+        trackSelector = null
+        bandwidthMeter = null
+        mediaSourceFactory = null
+    }
+
+    /** Restore after onStop release (called from Activity.onStart). */
+    fun restoreAfterStop(url: String?, positionMs: Long, wasPlaying: Boolean) {
+        if (url == null) return
+        currentUrl = url
+        retryPolicy.retriesAllowed = true
+        ensurePlayer()
+        player?.setMediaItem(MediaItem.fromUri(url))
+        player?.prepare()
+        if (positionMs > 0) player?.seekTo(positionMs)
+        if (wasPlaying) player?.play()
+        startWatchdog()
+        registerNetworkCallback()
+    }
+
+    /** Full teardown (called from Activity.onDestroy). */
+    fun release() {
+        stopWatchdog()
+        unregisterNetworkCallback()
+        releasePlayer()
+        scope.coroutineContext[Job]?.cancel()
+    }
+
+    // ------------------------------------------------------- player building
+
+    private fun ensurePlayer() {
+        if (player == null) buildPlayer()
+    }
+
+    private fun rebuildPlayer() {
+        val view = surfaceView
+        player?.removeListener(playerListener)
+        player?.removeAnalyticsListener(analyticsListener)
+        player?.release()
+        player = null
+        buildPlayer()
+        if (view != null) player?.setVideoSurfaceView(view)
+    }
+
+    private fun buildPlayer() {
+        resolvedProfile = BufferProfile.resolveRequested(currentProfile, context)
+        val meter = DefaultBandwidthMeter.Builder(context).build()
+        bandwidthMeter = meter
+        val selector = DefaultTrackSelector(context)
+        trackSelector = selector
+        val dataSourceFactory = OkHttpDataSource.Factory(OkHttpClient())
+        val factory = DefaultMediaSourceFactory(context)
+            .setDataSourceFactory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(retryPolicy)
+        mediaSourceFactory = factory
+        val exo = ExoPlayer.Builder(context)
+            .setTrackSelector(selector)
+            .setBandwidthMeter(meter)
+            .setLoadControl(resolvedProfile.buildLoadControl())
+            .setMediaSourceFactory(factory)
+            .build()
+        exo.addListener(playerListener)
+        exo.addAnalyticsListener(analyticsListener)
+        surfaceView?.let { exo.setVideoSurfaceView(it) }
+        player = exo
+    }
+
+    private fun BufferProfile.resolved(requested: BufferProfile): BufferProfile =
+        BufferProfile.resolveRequested(requested, context)
+
+    // ------------------------------------------------------------- watchdog
+
+    private fun startWatchdog() {
+        stopWatchdog()
+        lastPositionMs = -1L
+        frozenMs = 0L
+        watchdogJob = scope.launch {
+            while (isActive) {
+                delay(WATCHDOG_INTERVAL_MS)
+                checkWatchdog()
+            }
+        }
+    }
+
+    private fun stopWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = null
+    }
+
+    private fun checkWatchdog() {
+        val exo = player ?: return
+        updateState {
+            it.copy(
+                positionMs = exo.currentPosition,
+                durationMs = if (exo.duration < 0) 0 else exo.duration
+            )
+        }
+        if (!exo.isPlaying) {
+            frozenMs = 0L
+            return
+        }
+        val pos = exo.currentPosition
+        if (lastPositionMs >= 0 && pos == lastPositionMs) {
+            frozenMs += WATCHDOG_INTERVAL_MS
+            if (frozenMs >= FREEZE_THRESHOLD_MS) {
+                log("freeze", "Position stalled for ${frozenMs}ms while playing")
+                frozenMs = 0L
+                walkRecoveryLadder("freeze")
+            }
+        } else {
+            frozenMs = 0L
+        }
+        lastPositionMs = pos
+
+        if (exo.playbackState == Player.STATE_BUFFERING && bufferingSinceMs != 0L) {
+            val bufferingFor = System.currentTimeMillis() - bufferingSinceMs
+            if (bufferingFor >= BUFFERING_THRESHOLD_MS) {
+                log("buffering", "Buffering for ${bufferingFor}ms (threshold ${BUFFERING_THRESHOLD_MS}ms)")
+                bufferingSinceMs = System.currentTimeMillis()
+                walkRecoveryLadder("buffering")
+            }
+        }
+    }
+
+    // -------------------------------------------------------- recovery ladder
+
+    /**
+     * Controlled recovery ladder, cheapest first. Never loops without a cap:
+     * each walk advances one step; the player-recreation step is capped at
+     * [MAX_PLAYER_RECREATIONS_PER_SESSION] per session, after which the
+     * ladder stops and the error is surfaced to the user.
+     */
+    private fun walkRecoveryLadder(reason: String) {
+        if (recoveryInFlight) return
+        val exo = player ?: return
+        val url = currentUrl ?: return
+        recoveryInFlight = true
+        when (recoveryStepIndex) {
+            0 -> {
+                log("recovery", "Step 1/4 ($reason): seek to live edge")
+                updateState { it.copy(recoveryStep = "Seeking to live edge…") }
+                exo.seekToDefaultPosition()
+                recoveryStepIndex = 1
+                recoveryInFlight = false
+            }
+            1 -> {
+                log("recovery", "Step 2/4 ($reason): re-prepare same MediaSource")
+                updateState { it.copy(recoveryStep = "Re-preparing stream…") }
+                exo.prepare()
+                recoveryStepIndex = 2
+                recoveryInFlight = false
+            }
+            2 -> {
+                log("recovery", "Step 3/4 ($reason): build a new MediaSource")
+                updateState { it.copy(recoveryStep = "Rebuilding stream source…") }
+                val factory = mediaSourceFactory
+                if (factory != null) {
+                    val position = exo.currentPosition
+                    exo.setMediaSource(factory.createMediaSource(MediaItem.fromUri(url)))
+                    exo.prepare()
+                    if (position > 0) exo.seekTo(position)
+                    exo.play()
+                }
+                recoveryStepIndex = 3
+                recoveryInFlight = false
+            }
+            else -> {
+                if (recreationsThisSession >= MAX_PLAYER_RECREATIONS_PER_SESSION) {
+                    log(
+                        "recovery",
+                        "Step 4/4 ($reason): player recreation cap reached " +
+                            "($MAX_PLAYER_RECREATIONS_PER_SESSION/session) — stopping, error surfaced"
+                    )
+                    updateState {
+                        it.copy(
+                            recoveryStep = null,
+                            errorMessage = "Stream keeps failing — please try again later"
+                        )
+                    }
+                    recoveryInFlight = false
+                    return
+                }
+                recreationsThisSession++
+                log(
+                    "recovery",
+                    "Step 4/4 ($reason): recreating player " +
+                        "($recreationsThisSession/$MAX_PLAYER_RECREATIONS_PER_SESSION this session)"
+                )
+                updateState { it.copy(recoveryStep = "Restarting player…") }
+                val position = exo.currentPosition
+                rebuildPlayer()
+                player?.setMediaItem(MediaItem.fromUri(url))
+                player?.prepare()
+                if (position > 0) player?.seekTo(position)
+                player?.play()
+                recoveryStepIndex = 0
+                recoveryInFlight = false
+            }
+        }
+    }
+
+    // ------------------------------------------------------ network handling
+
+    private fun registerNetworkCallback() {
+        if (networkCallback != null) return
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                networkAvailable = true
+                retryPolicy.networkAvailable = true
+                updateState { it.copy(isOffline = false) }
+                log("network", "Connectivity returned — resuming")
+                val exo = player
+                if (exo != null && currentUrl != null &&
+                    (exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED)
+                ) {
+                    exo.prepare()
+                    exo.play()
+                }
+            }
+
+            override fun onLost(network: Network) {
+                networkAvailable = false
+                retryPolicy.networkAvailable = false
+                updateState { it.copy(isOffline = true) }
+                log("network", "Connectivity lost — retries paused, offline state shown")
+                player?.pause()
+            }
+        }
+        networkCallback = callback
+        cm.registerNetworkCallback(request, callback)
+    }
+
+    private fun unregisterNetworkCallback() {
+        val callback = networkCallback ?: return
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        runCatching { cm.unregisterNetworkCallback(callback) }
+        networkCallback = null
+    }
+
+    // -------------------------------------------------------------- helpers
+
+    private fun log(type: String, message: String) {
+        runCatching { cache.addDiagnostic(type, message) }
+    }
+
+    private fun updateState(transform: (PlaybackUiState) -> PlaybackUiState) {
+        _uiState.value = transform(_uiState.value)
+    }
+}

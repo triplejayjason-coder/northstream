@@ -13,11 +13,12 @@ northstream-signing.properties
 credentials*.json
 
 # Build output
-app/build/
+**/build/
 app/*.iml
 backend/vendor/
 *.apk
 *.aab
+.kotlin/
 
 # IDE / OS
 .idea/

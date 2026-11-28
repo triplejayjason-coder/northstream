@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NorthStream TV banner (320x180): black field, red "N" + wordmark bar.
+     Placeholder brand mark for the v0.1.0 skeleton; NOT the GOAT-TEES logo. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <path
+        android:fillColor="#0A0A0A"
+        android:pathData="M0,0h320v180h-320z" />
+    <path
+        android:fillColor="#E30613"
+        android:pathData="M28,140V40h16l74,84V40h16v100h-16L44,56v84z" />
+    <path
+        android:fillColor="#E30613"
+        android:pathData="M150,96h142v10H150z" />
+</vector>

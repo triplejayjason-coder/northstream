@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NorthStream</string>
+    <string name="home_title">NorthStream</string>
+    <string name="home_subtitle">Live TV — catalogue empty until the backend serves approved channels</string>
+    <string name="no_channels">No channels yet — the catalogue is empty</string>
+    <string name="backend_unavailable">Backend unavailable</string>
+    <string name="test_stream">Test Stream</string>
+    <string name="test_stream_desc">Public Mux player-test HLS (multi-variant)</string>
+    <string name="settings">Settings</string>
+    <string name="diagnostics">Diagnostics</string>
+    <string name="back">Back</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="stop">Stop</string>
+</resources>
