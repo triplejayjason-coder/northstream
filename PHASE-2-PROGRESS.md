@@ -52,12 +52,13 @@ by the API.
 
 - **Status:** not started.
 - **Evidence:** (pending)
+- **Note:** install is tested on the reference device — Hisense 55E6SF Fire TV, Fire OS 14, device ID AFTCU9343B (§8.2). First install via Downloader, per the plan.
 
 ### M2.6 Playback demo on an authorized test source + M2 evidence report
 
 - **Status:** not started.
 - **Evidence:** (pending)
-- **Note:** stability is measured in this demo — buffering frequency, recovery time, memory use — on the real Fire TV (§8.1).
+- **Note:** stability is measured in this demo — buffering frequency, recovery time, memory use — on the real Fire TV (§8.1). Launch, D-pad navigation and channel switching are measured on the reference device (Hisense 55E6SF, §8.2).
 
 ## Rules
 

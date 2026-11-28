@@ -77,6 +77,8 @@ Checked live in cPanel on the WHC Web Hosting Pro account (srv49.swhc.ca). Nothi
 ### 4.2 Android TV application architecture
 Stack: the same stack already proven on the owner's Fire TV by GOAT Launcher v2 (Kotlin, Jetpack Compose for TV, targetSdk 34, Fire OS 14, Android 14 / API 34). No new toolchain.
 
+**Reference device (primary): Hisense 55E6SF Fire TV — the owner's actual TV.** Fire OS 14 (Android 14, API 34), device ID AFTCU9343B, serial GCP5WG0062540571, 22.56 GB free of 26.7 GB storage (measured 2026-11-22). NorthStream is developed, tuned and acceptance-tested on this hardware and operating environment first. Generic Android TV compatibility is a secondary objective and must not compromise performance or usability on the reference device. All acceptance runs happen on this TV unless a milestone says otherwise (§8.2).
+
 | Layer | Technology | Responsibility |
 |---|---|---|
 | UI | Kotlin + Jetpack Compose for TV, Leanback where Compose for TV lacks a component | Home screen (channel rows, favorites, continue watching), EPG grid, player controls, settings, VOD/series browsers, update screen. D-pad navigation throughout; focus management is a first-class requirement, not an afterthought. |
@@ -289,6 +291,41 @@ setting later. Every mechanism below is a real Media3/ExoPlayer capability.
   buffering, freezing and manual channel restarts while respecting the
   limitations of the source, network and device.
 
+### 8.2 Reference-device optimization — Hisense 55E6SF (mandatory)
+
+- **Primary device:** Hisense 55E6SF Fire TV ("Jason's Fire TV"), Fire OS 14
+  (Android 14, API 34), device ID AFTCU9343B, serial GCP5WG0062540571,
+  22.56 GB free of 26.7 GB storage (measured 2026-11-22). This is the
+  primary development, optimization and acceptance-testing device.
+- **Rule:** NorthStream is tuned and validated on this actual hardware and
+  operating environment, rather than relying solely on generic Android TV
+  compatibility. Broader Android TV compatibility is a secondary objective
+  and must not compromise performance or usability on the reference device.
+- **Device-specific testing and optimization areas:**
+  1. App launch performance (cold start to usable home screen, measured).
+  2. UI responsiveness and D-pad navigation (focus movement, no lag, no lost focus).
+  3. Live TV channel switching (time to picture and audio on a channel change).
+  4. EPG scrolling and responsiveness (grid scroll, no stutter, no blank rows).
+  5. Hardware-decoded video playback (decoder use, no software fallback where hardware is available).
+  6. Buffer management and anti-freeze recovery (§8.1).
+  7. Memory consumption and resource management (peak memory during playback, EPG load and MultiView probe).
+  8. Playback recovery after network interruptions (Wi-Fi drop and return).
+  9. Audio track selection and supported passthrough (what the TV and its connected soundbar actually pass through).
+  10. Resolution and frame-rate behavior where supported (what the TV reports and plays).
+  11. Two-stream MultiView feasibility and stability (Phase 6 probe, Phase 9 gate).
+  12. DVR feasibility and storage behavior (Phase 10 gate).
+  13. App resume, backgrounding and recovery (sleep/wake, backgrounded app, restart).
+  14. APK installation and in-app update testing (first install via Downloader, update screen flow, §9.2).
+- **Measurements, not claims:** real device measurements wherever possible —
+  timings, memory readings and observed behaviour recorded in the progress
+  ledger. No arbitrary performance claims or tuning values until they have
+  been tested on this device. A tuning value that has not been measured on
+  the Hisense is a guess, not a setting.
+- **Where it lands:** Phase 2 exit (launch, navigation, channel switching,
+  playback on the reference device), Phase 6 (buffering, memory, recovery,
+  EPG, resume/backgrounding, update flow), Phase 9 (MultiView), Phase 10
+  (DVR). Each phase's acceptance criteria are judged on the reference device.
+
 ## 9. In-app updating — mandatory architecture requirement
 
 The application must refresh content independently **and** update itself through its own update screen. Both are first-class features, not afterthoughts.
@@ -475,7 +512,7 @@ PHP cURL only — no ffmpeg, no binaries. Each check is cheap and bounded; the q
 - **Backend deliverables:** subdomain `northstream.goat-tees.ca` created and isolated (§16); database schema (§5) created; admin login (one admin user, hashed password); dashboard shell showing real counts (zeros at first); settings page; structured logging; `SOURCES.md`, `LICENSE` (proprietary) and `LICENSES.md` files; read-only API v1 skeleton (channels endpoint, version endpoint) with the authentication model of §14; stream approval boundary implemented (imported streams default unapproved/disabled; API serves approved-only); private Git repository created; `BUILD-ENV.md` written and a clean-checkout build verified; database and backend backup procedures in place with a tested restore; release keystore created with encrypted backup in two owner-held locations and written recovery instructions (§16.5).
 - **App deliverables:** project created (Kotlin, Compose for TV, Media3, targetSdk 34); home screen skeleton; ExoPlayer playback of a hardcoded test stream; API client fetching the channel list from the backend; on-device cache (Room); player built with the Anti-Freeze / Playback Stability Engine (§8.1) from the start — buffer profiles with Balanced default, stall detection, recovery ladder, backoff retry, network-change recovery, diagnostics log.
 - **EPG feasibility test:** run the §10 grabber test in the cPanel Node environment and record pass/fail. (This test runs in Phase 2; its result decides the production EPG path. It does not block the playback foundation.)
-- **Exit test:** the app installs on the owner's Fire TV, fetches the (initially empty/small) channel list from the backend API, and plays a test channel end-to-end. No channel data is faked. The EPG test result is recorded either way. Recovery and version control (§16.5) are in place before the milestone counts.
+- **Exit test:** the app installs on the reference device (Hisense 55E6SF Fire TV, §8.2), fetches the (initially empty/small) channel list from the backend API, and plays a test channel end-to-end. App launch, D-pad navigation and channel switching are measured on the device and recorded. No channel data is faked. The EPG test result is recorded either way. Recovery and version control (§16.5) are in place before the milestone counts.
 
 ### Phase 3 — Channel database, source management, importers, duplicate detection (backend) + favorites, sources, channel management (app)
 - **Goal:** a real curated catalogue in the app, manageable in the admin.
@@ -533,7 +570,7 @@ The owner's standing principle applies to every milestone: **we do not sign off 
 | Milestone | Acceptance evidence |
 |---|---|
 | M1 — Phase 1 finalized | This document approved by the owner. No code started. |
-| M2 — Playback foundation (Phase 2) | App installed on the owner's Fire TV; channel list fetched from the backend API; a test channel plays end-to-end. Player implements the Anti-Freeze / Playback Stability Engine (§8.1) with the Balanced profile as default; no anti-freeze performance is claimed without measurement. EPG grabber test result recorded (pass or fail, §10). Recovery and version control in place (§16.5): private Git repo, documented build environment with a verified clean-checkout build, tested database/backend restore, versioned APK archive started, signing key backed up with written recovery instructions. Approval boundary enforced: no unapproved stream is served by the API. |
+| M2 — Playback foundation (Phase 2) | App installed on the reference device (Hisense 55E6SF Fire TV, §8.2); channel list fetched from the backend API; a test channel plays end-to-end. Launch, navigation and channel switching measured on the device. Player implements the Anti-Freeze / Playback Stability Engine (§8.1) with the Balanced profile as default; no anti-freeze performance is claimed without measurement. EPG grabber test result recorded (pass or fail, §10). Recovery and version control in place (§16.5): private Git repo, documented build environment with a verified clean-checkout build, tested database/backend restore, versioned APK archive started, signing key backed up with written recovery instructions. Approval boundary enforced: no unapproved stream is served by the API. |
 | M3 — Catalogue live (Phase 3) | Real CA/US channel counts in the admin and the app; favorites/hide/reorder working on the TV; blocklist/NSFW exclusion verified by query, not by claim. |
 | M4 — Health proven (Phase 4) | A full health pass completed across cron runs; known-dead streams flagged; search works on the TV. |
 | M5 — Guide live (Phase 5) | EPG grid on the TV matches the backend guide for the chosen source; daily refresh completes without timeout. Grabber acceptance proven where applicable: execution through the selector and cron, retrieval, processing, output, persistence, recovery, and resource use within limits (§10). |
@@ -576,6 +613,9 @@ The 10 decisions in the header of this document are the standing decisions for N
 
 **Anti-Freeze / Playback Stability Engine (owner, 2026-11-28) — mandatory, part of the approved architecture and feature roadmap:**
 The native playback architecture includes a dedicated stability engine (§8.1): real Media3/ExoPlayer buffer profiles (Balanced default, Stability, Low Latency), stall/freeze detection, automatic recovery on a controlled ladder, reconnect/retry with capped backoff, network-change detection and recovery, HLS adaptive bitrate where the source supports it, a playback watchdog, transient-error handling, and stability diagnostics and logging. User-configurable with sensible defaults. Early playback testing measures buffering frequency, recovery time, memory use and stability on the actual Fire TV. No anti-freeze performance is claimed without testing.
+
+**Reference-device optimization (owner, 2026-11-28) — mandatory:**
+The Hisense 55E6SF Fire TV (Fire OS 14, Android 14, API 34, device ID AFTCU9343B) is the primary NorthStream development, optimization and acceptance-testing device (§8.2). NorthStream is tuned and validated on this actual hardware and operating environment, not on generic Android TV compatibility alone. Fourteen device-specific areas are tested and optimized (launch, D-pad navigation, channel switching, EPG scrolling, hardware decoding, buffer/anti-freeze, memory, network-interruption recovery, audio passthrough, resolution/frame rate, MultiView, DVR/storage, resume/backgrounding, APK install and in-app updates). Real device measurements wherever possible; no arbitrary performance claims or tuning values until tested. Broader Android TV compatibility is secondary and must not compromise the reference device.
 
 **Still open (to be settled in Phase 2, not blockers for approval):**
 - Database name (e.g. `xdhb2564_northstream`) and the subdomain's document root path.
