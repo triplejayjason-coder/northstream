@@ -33,7 +33,7 @@ by the API.
 
 ### M2.2 Git repo, build environment, backup/recovery, keystore
 
-- **Status:** in progress — local repository and documents established; remote + tested restore pending.
+- **Status:** in progress — private Git remote connected and restore test passed; keystore backup confirmation still owed.
 - **Evidence (2026-11-28 08:03 CST):**
   - Git repo initialized in `~/workspace/northstream/` (`main` branch), first commit `51fa69d` ("NorthStream Phase 2 start: project docs, build env, backup/recovery, progress ledger"). Keystore and signing properties verified NOT committed (covered by `.gitignore`, 0600 permissions).
   - Documents written: `README.md`, `LICENSE` (proprietary), `SOURCES.md`, `BUILD-ENV.md`, `BACKUP-AND-RECOVERY.md`, `PHASE-2-PROGRESS.md`.

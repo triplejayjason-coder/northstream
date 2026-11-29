@@ -68,9 +68,15 @@ not a backup.
   uninstall and reinstall. That is why the backup is verified (test signing
   with the restored keystore) before M2 counts.
 
-## Git remote — pending
+## Git remote — connected (2026-11-29)
 
 The local repository is initialized in this directory. The private remote
-(GitHub private repository) is connected once the owner authorizes the
-account access. Until then, the local repository plus the file backups
-above are the version control. No code is pushed anywhere public.
+is connected: **triplejayjason-coder/northstream** on GitHub (visibility
+PRIVATE, default branch main). The owner authorized the GitHub CLI device
+flow on 2026-11-29 (account triplejayjason-coder, token scopes gist,
+read:org, repo). Full history pushed: 50 commits, remote HEAD = local HEAD
+(d6a3909, verified with `git ls-remote origin HEAD` after `gh auth
+setup-git`, so plain `git push`/`git pull` work). No keystore or signing
+files are tracked (verified clean before push). Caveat: gh stores its token
+in ~/.config/gh/hosts.yml in plaintext (gh default). No code is pushed
+anywhere public.
