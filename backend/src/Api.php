@@ -6,6 +6,7 @@ declare(strict_types=1);
  *
  * Endpoints:
  *   GET /api/v1/channels — channels with at least one approved+active stream
+ *   GET /api/v1/sources  — sources that are enabled AND approved (Phase 3)
  *   GET /api/v1/version  — the app_versions row where is_current = 1
  *
  * Rules (plan §14):
@@ -55,6 +56,11 @@ final class Api
             return;
         }
 
+        if ($path === '/api/v1/sources') {
+            self::sources($pdo);
+            return;
+        }
+
         if ($path === '/api/v1/version') {
             self::version($pdo);
             return;
@@ -85,9 +91,11 @@ final class Api
             . ' c.categories, c.languages, c.website,'
             . ' s.id AS stream_id, s.title AS stream_title, s.url AS stream_url,'
             . ' s.quality AS stream_quality, s.referrer AS stream_referrer,'
-            . ' s.user_agent AS stream_user_agent'
+            . ' s.user_agent AS stream_user_agent,'
+            . ' s.source_id AS stream_source_id, src.name AS stream_source_name'
             . ' FROM channels c'
             . ' JOIN streams s ON s.channel_id = c.id'
+            . ' LEFT JOIN sources src ON src.id = s.source_id'
             . " WHERE s.approval_status = 'approved' AND s.status = 'active'"
             . " AND c.status = 'active'"
             . ' ORDER BY c.name ASC, s.id ASC'
@@ -117,11 +125,41 @@ final class Api
                 'quality'    => $row['stream_quality'],
                 'referrer'   => $row['stream_referrer'],
                 'user_agent' => $row['stream_user_agent'],
+                'source_id'  => $row['stream_source_id'] !== null ? (int) $row['stream_source_id'] : null,
+                'source_name' => $row['stream_source_name'],
             ];
         }
 
         // Empty array when nothing is approved — honest, never faked.
         self::json(200, ['channels' => array_values($channels)]);
+    }
+
+    /**
+     * Sources the app may show (Phase 3, fixed contract).
+     * Only sources that are BOTH enabled AND approved. Approving a
+     * source never approves its streams — those need their own
+     * stream_approvals decision before the channels endpoint serves them.
+     */
+    private static function sources(PDO $pdo): void
+    {
+        $stmt = $pdo->prepare(
+            'SELECT id, name, type, attribution FROM sources'
+            . " WHERE enabled = 1 AND approval_status = 'approved'"
+            . ' ORDER BY name ASC'
+        );
+        $stmt->execute();
+
+        $sources = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $sources[] = [
+                'id'          => (int) $row['id'],
+                'name'        => $row['name'],
+                'type'        => $row['type'],
+                'attribution' => $row['attribution'],
+            ];
+        }
+
+        self::json(200, ['sources' => $sources]);
     }
 
     /** Version manifest (§9.2). One row where is_current = 1. */

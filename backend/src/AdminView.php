@@ -29,6 +29,8 @@ final class AdminView
             . 'td,th{border:1px solid #333;padding:8px 10px;text-align:left} '
             . 'th{background:#1a1a1a} input[type=text],input[type=password]{'
             . 'width:100%;padding:9px;background:#1a1a1a;color:#eee;border:1px solid #444}'
+            . 'select,textarea{padding:9px;background:#1a1a1a;color:#eee;border:1px solid #444}'
+            . 'textarea{width:100%} '
             . 'button{padding:9px 18px;background:#e30613;color:#fff;border:0;cursor:pointer}'
             . '.error{background:#3a0d0d;padding:10px;margin:12px 0} '
             . '.ok{background:#0d3a1a;padding:10px;margin:12px 0} '
@@ -41,6 +43,9 @@ final class AdminView
         if ($user !== null) {
             echo 'Signed in as ' . self::esc($user)
                 . ' &middot; <a href="/admin/">Dashboard</a>'
+                . ' &middot; <a href="/admin/sources">Sources</a>'
+                . ' &middot; <a href="/admin/channels">Channels</a>'
+                . ' &middot; <a href="/admin/duplicates">Duplicates</a>'
                 . ' &middot; <a href="/admin/settings">Settings</a>'
                 . ' &middot; <a href="/admin/logout">Log out</a>';
         }

@@ -5,8 +5,10 @@ declare(strict_types=1);
  * NorthStream — front controller (subdomain docroot).
  *
  * Routes:
- *   /api/v1/channels  /api/v1/version  → read-only public API v1 (src/Api.php)
- *   /admin/  /admin/login  /admin/settings  /admin/logout
+ *   /api/v1/channels  /api/v1/sources  /api/v1/version
+ *                                       → read-only public API v1 (src/Api.php)
+ *   /admin/  /admin/login  /admin/settings  /admin/sources
+ *   /admin/channels  /admin/duplicates  /admin/logout
  *                                       → admin pages in ../admin/ (outside
  *                                         the web root; included, never
  *                                         served directly)
@@ -48,10 +50,13 @@ try {
     // Admin (served from ../admin/, outside the web root).
     $adminDir = __DIR__ . '/../admin';
     $adminRoutes = [
-        '/admin'          => 'index.php',
-        '/admin/login'    => 'login.php',
-        '/admin/logout'   => 'logout.php',
-        '/admin/settings' => 'settings.php',
+        '/admin'            => 'index.php',
+        '/admin/login'      => 'login.php',
+        '/admin/logout'     => 'logout.php',
+        '/admin/settings'   => 'settings.php',
+        '/admin/sources'    => 'sources.php',
+        '/admin/channels'   => 'channels.php',
+        '/admin/duplicates' => 'duplicates.php',
     ];
     if (isset($adminRoutes[$path])) {
         $file = $adminDir . '/' . $adminRoutes[$path];

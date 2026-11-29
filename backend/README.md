@@ -23,11 +23,20 @@ backend/
 │   ├── Csrf.php        # CSRF tokens for every state-changing admin form.
 │   ├── Logger.php      # Structured logging to the `logs` table.
 │   ├── RateLimiter.php # Per-IP token-bucket limiter for the public API.
-│   ├── Api.php         # Read-only API v1: channels + version.
+│   ├── Api.php         # Read-only API v1: channels + sources + version.
+│   ├── DuplicateDetector.php # Same-url / same-id / name duplicate detection (Phase 3).
 │   └── AdminView.php   # Shared admin layout + output escaping.
+├── jobs/               # CLI cron scripts (outside the web root on the host).
+│   ├── import-iptv-org.php  # Chunked/resumable iptv-org importer (Phase 3).
+│   └── detect-duplicates.php # Standalone duplicate-detection runner (Phase 3).
+├── migrations/         # Idempotent SQL migrations (phpMyAdmin import, Phase 3+).
+│   └── 003-phase3.sql  # blocklist table + duplicates prioritise columns.
 └── admin/              # Outside the web root. Included via the front controller.
     ├── login.php       # Admin login (throttled, CSRF-protected).
     ├── index.php       # Dashboard — real counts, queried live (zeros at first).
+    ├── sources.php     # Source management + approval workflow (Phase 3).
+    ├── channels.php    # Manual channel add/edit (Phase 3).
+    ├── duplicates.php  # Duplicate queue: merge / exclude / prioritise (Phase 3).
     ├── settings.php    # Reads/writes the `settings` table; every change logged.
     └── logout.php      # Session destroy.
 ```
@@ -53,7 +62,11 @@ password or token is stored anywhere in this repo.
 
 - `GET /api/v1/channels` — channels with at least one stream that is
   both `approved` and `active`. Empty array when nothing is approved —
-  honest, never faked.
+  honest, never faked. Each stream entry also carries `source_id` and
+  `source_name` (null when no source).
+- `GET /api/v1/sources` — sources that are enabled AND approved, as
+  `{"sources":[{"id","name","type","attribution"}]}`. Empty array until
+  a source is approved in the admin.
 - `GET /api/v1/version` — the `app_versions` row where `is_current = 1`
   (`version_name`, `version_code`, `apk_url`, `sha256`,
   `signer_cert_sha256`, `changelog`, `min_version_code`, `released_at`).
@@ -89,14 +102,17 @@ PHP binary, so syntax is verified at deploy time).
 
 ## Intentionally NOT built yet (later phases)
 
-- **Importers** (iptv-org, M3U, FAST) — Phase 3. Imported streams will
-  default to unapproved/disabled; the approval boundary is already in
-  the schema and the API.
+- **Stream approvals UI** — approving individual streams with a
+  documented basis (Phase 3 built the boundary and the source
+  approvals; per-stream approval is the next step before anything
+  is servable).
 - **Health-check worker** — Phase 4.
 - **EPG** (grabber output / XMLTV processing, `epg_mappings` UI) — Phase 5.
 - **M3U/XMLTV static export** — Phase 6.
 - **VOD import / series browsing** — Phases 7–8.
-- **Jobs/cron runners** — the `jobs` table exists; no runner yet.
+- **Jobs/cron runners** — Phase 3 added the iptv-org importer and
+  duplicate detector (both chunked/resumable via the `jobs` table);
+  see DEPLOY.md Phase 3 for the cron lines.
 - **Log rotation, migrations table** — Phase 10.
 - **App** (Kotlin/Android TV) — separate workstream; it consumes only
   this API, never the database.

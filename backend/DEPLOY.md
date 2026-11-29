@@ -99,9 +99,11 @@ host file from step (b).
 The admin lives at `/admin/` in this skeleton. Per plan §14 the admin
 must sit on a **non-obvious path**: at deploy time, rename the route —
 e.g. in `public/index.php` change the `/admin`, `/admin/login`,
-`/admin/logout`, `/admin/settings` route keys (and the matching
-redirects in `src/Auth.php` and `admin/login.php`) to something
-unguessable, and do not link the admin from any public page.
+`/admin/logout`, `/admin/settings`, `/admin/sources`, `/admin/channels`,
+`/admin/duplicates` route keys (and the matching
+redirects in `src/Auth.php` and `admin/login.php`, plus the `/admin/…`
+links and form actions in `src/AdminView.php` and the admin pages) to
+something unguessable, and do not link the admin from any public page.
 
 ### (f) Set the API token
 
@@ -119,7 +121,7 @@ run `php -l` on every deployed PHP file before going live:
 
 ```sh
 /usr/local/bin/php -l /home/xdhb2564/northstream.goat-tees.ca/index.php
-for f in /home/xdhb2564/northstream-src/*.php /home/xdhb2564/northstream-admin/*.php; do
+for f in /home/xdhb2564/northstream-src/*.php /home/xdhb2564/northstream-admin/*.php /home/xdhb2564/northstream-jobs/*.php; do
   /usr/local/bin/php -l "$f"
 done
 ```
@@ -138,3 +140,164 @@ Fix any parse error before testing further.
    user from step (c); dashboard shows real counts (zeros at first).
 6. Wrong password 5 times → 15-minute lock; correct login after the lock
    clears works and the session regenerates.
+
+---
+
+# Phase 3 — iptv-org importer, source/channel/duplicate admin, API sources (2026-11-29)
+
+No cron jobs are created by this repo — the lines below are copy-paste
+into cPanel → Cron Jobs, and only after the steps in this section.
+
+## Phase 3.1 — Apply migration 003
+
+In phpMyAdmin, open `xdhb2564_northstream` → Import tab → choose
+`backend/migrations/003-phase3.sql` → Go. It is idempotent
+(re-importing is safe). It creates the `blocklist` table and adds
+`preferred_channel_id` / `resolution_note` / `resolved_by` /
+`resolved_at` plus a `'prioritised'` status value to `duplicates`.
+**No other schema change is needed in Phase 3** — the 17 Phase 2
+tables already hold everything else (sources, source_approvals,
+channels, feeds, streams, logos, duplicates, jobs).
+
+Verify afterwards: `blocklist` exists, and
+`SHOW COLUMNS FROM duplicates LIKE 'preferred_channel_id'` returns a row.
+
+## Phase 3.2 — Copy the new files
+
+```text
+backend/jobs/     →  /home/xdhb2564/northstream-jobs/     (outside web root, NEW dir)
+backend/src/DuplicateDetector.php
+                  →  /home/xdhb2564/northstream-src/     (alongside the other src/*.php)
+backend/admin/sources.php, channels.php, duplicates.php
+                  →  /home/xdhb2564/northstream-admin/   (alongside the other admin/*.php)
+backend/src/Api.php, AdminView.php, bootstrap.php
+backend/public/index.php
+                  →  re-copy over the Phase 2 files in their same locations
+```
+
+The job scripts find `bootstrap.php` by trying, in order,
+`../src/bootstrap.php` (repo layout) then
+`/home/xdhb2564/northstream-src/bootstrap.php` (host layout).
+Do NOT copy `jobs/` or `src/` into the docroot. The importer needs
+no config of its own — it uses the host config from step (b).
+
+Also create the cache directory the importer downloads into
+(outside the web root; the importer creates it if missing):
+
+```sh
+mkdir -p /home/xdhb2564/northstream-cache/iptv-org
+```
+
+## Phase 3.3 — Cron lines (cPanel → Cron Jobs)
+
+Importer — every minute. Each invocation is bounded (default max 20
+chunks of 500 records, then it exits 0) and the next run resumes from
+the `jobs`-table checkpoint, so a full import finishes across many
+1-minute runs without ever timing out. A run that finished
+successfully less than 24h ago is skipped, so the every-minute cron
+does NOT re-fetch upstream daily — it resumes in-progress runs and
+starts a fresh run at most once a day. (Manual: add `--force` to
+re-run sooner, `--fresh` to discard the checkpoint and restart.)
+
+```text
+* * * * * /usr/local/bin/php /home/xdhb2564/northstream-jobs/import-iptv-org.php >> /home/xdhb2564/northstream-logs/import-iptv-org.log 2>&1
+```
+
+Duplicate detection — daily backstop (the importer already runs the
+detector at the end of every successful import; this covers manual
+channel adds between imports):
+
+```text
+0 3 * * * /usr/local/bin/php /home/xdhb2564/northstream-jobs/detect-duplicates.php >> /home/xdhb2564/northstream-logs/detect-duplicates.log 2>&1
+```
+
+Create `/home/xdhb2564/northstream-logs/` first, or drop the
+`>> …log 2>&1` redirect. Do NOT create any other cron job for Phase 3.
+
+## Phase 3.4 — What the importer does (for the first-run watch)
+
+1. Fetches the five iptv-org JSON files (verified live 2026-11-29,
+   all HTTP 200, no key): `channels.json` (~8 MB),
+   `feeds.json` (~8 MB), `streams.json` (~4 MB), `logos.json`
+   (~6 MB), `blocklist.json` (~80 KB) from
+   `https://iptv-org.github.io/api/`. A failed fetch or a
+   suspiciously small file fails the run WITHOUT touching stored data.
+2. Filters to CA/US + English (English comes from `feeds.json`
+   languages containing `eng` — `channels.json` has no language
+   field), excludes `is_nsfw` and blocklisted and closed channels.
+   Expected on 2026-11-29 data: ~4,700 channels, ~2,709 streams,
+   ~5,700 logos.
+3. Stores the blocklist in the `blocklist` table and excludes any
+   stored channel that is now blocklisted or NSFW (never deletes).
+4. Inserts streams WITHOUT status/approval_status columns, so the
+   schema defaults apply (`unapproved` + `disabled`). Import never
+   authorizes; the importer never writes `stream_approvals`.
+5. Runs duplicate detection at the end of a successful run.
+
+Watch the first run in the log file and in the admin dashboard
+(`jobs` state, counts in the log). The first full import takes many
+1-minute cron runs (hundreds of 500-record chunks across 5 stages).
+
+## Phase 3.5 — Verification queries (run in phpMyAdmin AFTER the first import)
+
+Copy-paste; every count that must be 0 is marked. Run these before
+telling anyone the catalogue is live.
+
+```sql
+-- 1. NSFW channels stored (must be 0)
+SELECT COUNT(*) AS nsfw_channels_stored FROM channels WHERE is_nsfw = 1;
+
+-- 2. Blocklisted channels stored (must be 0; blocklist table is
+--    populated by the importer on every run)
+SELECT COUNT(*) AS blocklisted_channels_stored
+FROM channels c JOIN blocklist b ON b.channel_id = c.iptv_org_id;
+
+-- 3. Blocklisted channels still marked active (must be 0)
+SELECT COUNT(*) AS blocklisted_active
+FROM channels c JOIN blocklist b ON b.channel_id = c.iptv_org_id
+WHERE c.status = 'active';
+
+-- 4. Streams that would be served without approval (must be 0 until
+--    a human approves streams with a documented basis)
+SELECT COUNT(*) AS servable_without_approval FROM streams
+WHERE approval_status = 'approved' AND status = 'active';
+
+-- 5. Import totals (sanity: channels ~4,700, streams ~2,709 on 2026-11-29 data)
+SELECT (SELECT COUNT(*) FROM channels) AS channels,
+       (SELECT COUNT(*) FROM feeds) AS feeds,
+       (SELECT COUNT(*) FROM streams) AS streams,
+       (SELECT COUNT(*) FROM streams WHERE approval_status = 'unapproved' AND status = 'disabled') AS streams_unapproved_disabled,
+       (SELECT COUNT(*) FROM logos) AS logos,
+       (SELECT COUNT(*) FROM blocklist) AS blocklist_entries,
+       (SELECT COUNT(*) FROM duplicates WHERE status = 'pending') AS pending_duplicates;
+```
+
+Also check the API honestly returns nothing servable yet:
+`GET /api/v1/channels?token=<api_token>` → `{"channels":[]}` and
+`GET /api/v1/sources?token=<api_token>` → `{"sources":[]}` (iptv-org
+is pending approval; approving the source alone does not serve streams).
+
+## Phase 3.6 — Admin pages added
+
+- `/admin/sources` — list/add/enable-disable/edit-attribution, and
+  approve/reject with a required basis (recorded in
+  `source_approvals`; FAST sources stay out until individually
+  approved here).
+- `/admin/channels` — manual add/edit (name, network, country,
+  categories, languages, website, status). Streams are not
+  hand-edited here.
+- `/admin/duplicates` — pending queue with Merge (re-points the
+  loser's streams to the survivor, loser becomes `merged`), Exclude
+  (loser becomes `excluded`), Prioritise (records the preferred
+  channel, both kept). Nothing is deleted.
+- `/api/v1/sources` (new, same token auth + rate limiting) returns
+  `{"sources":[{"id","name","type","attribution"}]}` for enabled AND
+  approved sources only. `/api/v1/channels` stream entries now also
+  carry `source_id` and `source_name` (null when no source); every
+  other part of the response shape is unchanged.
+
+## Phase 3.7 — Syntax check on the host (extends step g)
+
+This VM has no PHP binary, so syntax was NOT verified here. On the
+host, run `php -l` on every deployed PHP file (step g command now
+covers `northstream-jobs/*.php` too) before the first import run.

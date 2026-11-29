@@ -24,3 +24,4 @@ require_once $srcDir . '/Csrf.php';
 require_once $srcDir . '/RateLimiter.php';
 require_once $srcDir . '/Api.php';
 require_once $srcDir . '/AdminView.php';
+require_once $srcDir . '/DuplicateDetector.php';
