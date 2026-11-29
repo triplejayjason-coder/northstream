@@ -9,18 +9,45 @@ declare(strict_types=1);
  *                                       → read-only public API v1 (src/Api.php)
  *   /admin/  /admin/login  /admin/settings  /admin/sources
  *   /admin/channels  /admin/duplicates  /admin/logout
- *                                       → admin pages in ../admin/ (outside
- *                                         the web root; included, never
- *                                         served directly)
+ *                                       → admin pages in ../admin/ (repo
+ *                                         layout) or /home/xdhb2564/
+ *                                         northstream-admin/ (host layout);
+ *                                         included, never served directly
  *   /                               → service status (JSON)
  *
  * HTTPS is forced here and in .htaccess. Nothing outside public/ is ever
  * served as a file: src/ and admin/ live outside the docroot and are only
  * reached through this controller. The public API never touches admin
  * code paths, and admin endpoints never accept the app token.
+ *
+ * Paths are resolved layout-agnostically (repo layout first, then the
+ * host layout) — the same pattern the job scripts use for bootstrap.php.
+ * This file works deployed as-is with no host-side patching: the Phase 2
+ * deploy had hand-patched these paths on the host, and the Phase 3
+ * re-copy overwrote the patch and broke the API (500 on every request).
+ * That class of failure is now impossible by construction.
  */
 
-require_once __DIR__ . '/../src/bootstrap.php';
+// Bootstrap: repo layout first, then host layout.
+$bootstrapCandidates = [
+    __DIR__ . '/../src/bootstrap.php',
+    '/home/xdhb2564/northstream-src/bootstrap.php',
+    dirname(__DIR__) . '/src/bootstrap.php',
+];
+$bootstrapped = false;
+foreach ($bootstrapCandidates as $candidate) {
+    if (is_file($candidate)) {
+        require_once $candidate;
+        $bootstrapped = true;
+        break;
+    }
+}
+if (!$bootstrapped) {
+    http_response_code(500);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['error' => 'Internal server error.'], JSON_UNESCAPED_SLASHES);
+    exit;
+}
 
 // Force HTTPS (except on localhost dev). Behind LiteSpeed the forwarded
 // proto header is also honoured.
@@ -47,8 +74,14 @@ try {
         exit;
     }
 
-    // Admin (served from ../admin/, outside the web root).
+    // Admin pages: repo layout (../admin) or host layout
+    // (/home/xdhb2564/northstream-admin) — same layout-agnostic
+    // pattern as the bootstrap above. Served from outside the web
+    // root; included, never served directly.
     $adminDir = __DIR__ . '/../admin';
+    if (!is_dir($adminDir)) {
+        $adminDir = '/home/xdhb2564/northstream-admin';
+    }
     $adminRoutes = [
         '/admin'            => 'index.php',
         '/admin/login'      => 'login.php',

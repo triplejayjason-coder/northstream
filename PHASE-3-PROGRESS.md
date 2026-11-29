@@ -274,3 +274,50 @@ versionCode 4 / versionName 0.2.0.
 M3 does NOT count yet. What remains: host deploy + first import +
 verification queries (backend), and the v0.2.0 install + on-TV test
 (app). The app half itself is built and pushed.
+
+## Deploy defects found 2026-11-29 — FIXED in repo (redeploy owed)
+
+The Phase 3 deploy browser task landed steps 1–4 and 6, but step 5
+(first import) and step 7 (API check) failed. Both defects are fixed
+in the repo (this commit); what remains is re-copying the two
+corrected files to the host, `php -l`, and re-running the checks.
+
+1. **Importer died on a duplicate blocklist entry (Defect A).**
+   Upstream `blocklist.json` repeats `AstroPremierLeague.my`. The
+   blocklist store used a plain `INSERT` against the `blocklist`
+   PRIMARY KEY, so the first import failed deterministically with
+   1062 at the fetch stage; the every-minute cron retried and failed
+   identically, and the `jobs` checkpoint stuck at stage `fetch`,
+   offset 0, state `failed`. Fix
+   (`backend/jobs/import-iptv-org.php`): dedupe entries in PHP
+   (first occurrence wins) AND `INSERT ... ON DUPLICATE KEY UPDATE`
+   as a backstop. The other INSERTs were audited: channels/feeds
+   already use `ON DUPLICATE KEY UPDATE`; streams/logos use
+   find-then-insert/update and their tables have no unique key on
+   the looked-up columns; jobs has no unique key on `job_name`;
+   sources is SELECT-guarded under the single-instance lock — none
+   can raise a 1062. **Resume needs no manual DB edit:** the next
+   cron run picks up the failed checkpoint and re-runs fetch with
+   the fixed store. (`--fresh` is the safe manual reset if a
+   checkpoint ever needs clearing; never hand-edit the `jobs` row.)
+2. **API 500 — `index.php` used repo-layout paths (Defect B).**
+   The Phase 3 re-copy overwrote the Phase 2 host patch, so the
+   docroot `index.php` required `../src/bootstrap.php`, which does
+   not exist on the host (host layout is `northstream-src/` /
+   `northstream-admin/`). Fix (`backend/public/index.php`):
+   bootstrap and admin paths are now resolved
+   layout-agnostically — repo layout first, then host layout, the
+   same pattern the job scripts already used. All other backend
+   files were grepped for `../src`, `../admin` and absolute
+   host-path assumptions: `src/Config.php` already tries the host
+   config then a local one; `src/bootstrap.php` requires siblings
+   via `__DIR__`; admin pages carry no path assumptions. Re-copying
+   `index.php` is safe from now on; no host patching.
+
+**Redeploy file list:** `backend/public/index.php` →
+`/home/xdhb2564/northstream.goat-tees.ca/index.php`;
+`backend/jobs/import-iptv-org.php` →
+`/home/xdhb2564/northstream-jobs/import-iptv-org.php`. Then
+`php -l` both, API smoke check (step 7), watch the import resume
+from the stuck checkpoint, and run the §3.5 verification queries
+after the first import completes.

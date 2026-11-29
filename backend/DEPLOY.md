@@ -86,13 +86,18 @@ backend/src/      →  /home/xdhb2564/northstream-src/            (outside web r
 backend/admin/    →  /home/xdhb2564/northstream-admin/          (outside web root)
 ```
 
-The front controller (`public/index.php`) expects `src/` and `admin/` as
-siblings of the docroot (`../src`, `../admin`). If you place them under
-different directory names, update the two paths in `public/index.php`
-(`__DIR__ . '/../src/bootstrap.php'` and `$adminDir`) to match. Do NOT
-copy `src/` or `admin/` into the docroot, and do NOT copy any
-`config.php` into the repo or the docroot — the only live config is the
-host file from step (b).
+The front controller (`public/index.php`) resolves its `src/` and
+`admin/` paths layout-agnostically: it tries the repo layout
+(`../src`, `../admin`) first, then the host layout
+(`/home/xdhb2564/northstream-src/`,
+`/home/xdhb2564/northstream-admin/`). It works deployed as-is — no
+host-side path patching. (The Phase 2 deploy had hand-patched those
+paths on the host; the Phase 3 re-copy overwrote the patch and broke
+the API with a 500 on every request. Fixed 2026-11-29 — the file now
+carries both layouts, so re-copying it is safe.) Do NOT copy `src/`
+or `admin/` into the docroot, and do NOT copy any `config.php` into
+the repo or the docroot — the only live config is the host file from
+step (b).
 
 ### (e) Rename the admin path
 
@@ -178,7 +183,9 @@ backend/public/index.php
 The job scripts find `bootstrap.php` by trying, in order,
 `../src/bootstrap.php` (repo layout) then
 `/home/xdhb2564/northstream-src/bootstrap.php` (host layout).
-Do NOT copy `jobs/` or `src/` into the docroot. The importer needs
+`public/index.php` resolves its bootstrap and admin paths the same
+way, so re-copying it over the Phase 2 file is safe — no host
+patching. Do NOT copy `jobs/` or `src/` into the docroot. The importer needs
 no config of its own — it uses the host config from step (b).
 
 Also create the cache directory the importer downloads into
@@ -301,3 +308,40 @@ is pending approval; approving the source alone does not serve streams).
 This VM has no PHP binary, so syntax was NOT verified here. On the
 host, run `php -l` on every deployed PHP file (step g command now
 covers `northstream-jobs/*.php` too) before the first import run.
+
+## Phase 3.8 — Deploy defects found 2026-11-29 (fixed in repo; redeploy the corrected files)
+
+Two defects broke the first deploy; both are fixed in the repo and
+need only a re-copy of the two corrected files (plus `php -l`).
+
+1. **Importer died on a duplicate blocklist entry.** Upstream
+   `blocklist.json` repeats a channel id (`AstroPremierLeague.my`
+   appears twice). The importer's blocklist store used a plain
+   `INSERT` against the `blocklist` PRIMARY KEY, so the first import
+   failed deterministically with 1062 at the fetch stage and the
+   every-minute cron retried and failed identically. Fix
+   (`jobs/import-iptv-org.php`): dedupe entries in PHP (first
+   occurrence wins) AND `INSERT ... ON DUPLICATE KEY UPDATE` as a
+   backstop. The other INSERTs were audited at the same time:
+   channels/feeds already use `ON DUPLICATE KEY UPDATE`;
+   streams/logos use find-then-insert/update and their tables have
+   no unique key on the looked-up columns; jobs has no unique key
+   on `job_name`; sources is SELECT-guarded under the single-instance
+   lock — none of those can raise a 1062.
+2. **API 500 — `index.php` used repo-layout paths.** The Phase 3
+   re-copy overwrote the Phase 2 host patch, so the docroot `index.php`
+   required `../src/bootstrap.php`, which does not exist on the host
+   (host layout is `northstream-src/` / `northstream-admin/`). Fix
+   (`public/index.php`): bootstrap and admin paths are now resolved
+   layout-agnostically (repo layout first, then host layout), the
+   same pattern the job scripts already used. Re-copying `index.php`
+   is safe from now on; no host patching.
+
+**Resuming the stuck import — no manual DB edit needed.** The failed
+run left a `jobs` checkpoint at stage `fetch`, offset 0, state
+`failed`. The importer resumes a failed job automatically: the next
+cron run picks up that checkpoint, re-runs the fetch stage with the
+fixed blocklist store, and proceeds through the stages. If a
+checkpoint ever does need clearing, the safe step is the `--fresh`
+flag (discards the checkpoint and restarts from zero) — never hand-edit
+the `jobs` row.

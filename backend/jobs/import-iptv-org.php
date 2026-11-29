@@ -396,24 +396,39 @@ function stageFetch(PDO $pdo, array &$payload, string $cacheDir): bool|string
         $pdo->exec('DELETE FROM blocklist');
         $stmt = $pdo->prepare(
             'INSERT INTO blocklist (channel_id, reason, ref) VALUES (?, ?, ?)'
+            . ' ON DUPLICATE KEY UPDATE reason = VALUES(reason), ref = VALUES(ref)'
         );
+        // Upstream blocklist.json repeats some channel ids (e.g.
+        // 'AstroPremierLeague.my' appears twice) — a plain INSERT
+        // dies with 1062 on the PRIMARY KEY and fails the whole run.
+        // Dedupe in PHP (first occurrence wins) and keep
+        // ON DUPLICATE KEY UPDATE as the backstop, so a repeat can
+        // never fail the run again.
+        $seen = [];
+        $stored = 0;
         foreach ($blocklist as $entry) {
             if (!is_array($entry) || empty($entry['channel'])) {
                 continue;
             }
+            $channelId = (string) $entry['channel'];
+            if (isset($seen[$channelId])) {
+                continue;
+            }
+            $seen[$channelId] = true;
             $stmt->execute([
-                (string) $entry['channel'],
+                $channelId,
                 isset($entry['reason']) ? (string) $entry['reason'] : null,
                 isset($entry['ref']) ? (string) $entry['ref'] : null,
             ]);
+            $stored++;
         }
         $pdo->commit();
     } catch (Throwable $e) {
         $pdo->rollBack();
         return 'Failed to store blocklist: ' . $e->getMessage();
     }
-    $payload['counts']['blocklist_stored'] = count($blocklist);
-    nsOut('Fetched all upstream files; blocklist stored (' . count($blocklist) . ' entries).');
+    $payload['counts']['blocklist_stored'] = $stored;
+    nsOut('Fetched all upstream files; blocklist stored (' . $stored . ' entries).');
     return true;
 }
 
