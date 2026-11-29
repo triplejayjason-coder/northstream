@@ -32,6 +32,12 @@ never uploaded to the host). Signing properties live in
 `northstream-signing.properties` (0600). See `BACKUP-AND-RECOVERY.md` for the
 keystore backup and recovery procedure.
 
+Clean checkout: `app/local.properties`
+(`sdk.dir=/home/hatch/workspace/fire-tv-launcher/android-sdk`) is gitignored,
+so a fresh clone lacks it and the build fails with no SDK location. Copy it
+in as a build-environment input alongside the signing files, or set
+`ANDROID_HOME` to that SDK path.
+
 ## Backend (PHP 8.3, WHC shared hosting)
 
 | Tool | Version | Notes |
