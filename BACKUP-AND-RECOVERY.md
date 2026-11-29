@@ -18,8 +18,17 @@ not a backup.
 
 - **Database:** `mysql <database> < <latest dump>` after creating the empty
   database; verify row counts against the pre-restore log. **Restore test
-  still owed before M2 counts** — the backup mechanism is proven (test dump
-  verified 2026-11-28), the restore itself has not been tested yet.
+  PASSED 2026-11-29 (browser task, 00:53–01:09 CST):** a fresh dump was run
+  first (the on-disk dump was the pre-schema 488-byte test dump), then
+  restored into a scratch database `xdhb2564_northstream_restore` only —
+  17 tables, row counts matching the live database exactly on every table
+  (all 0 rows in both at that point). The live database was verified
+  untouched (17 tables; API still returns `{"channels":[]}`), and the
+  scratch database was deleted afterwards. One first import attempt failed
+  with ERROR 1045 because the password was extracted with a grep/sed
+  pipeline that produced a wrong value; the fix was loading it at runtime
+  with the PHP config loader — that is the correct way to read the
+  password, never grep/sed on config.php.
 - **Backend files:** restore from JetBackup or from Git (`git checkout <tag>`).
 - **App:** reinstall the archived APK for the required version; restore
   settings/favorites from the user's backup/restore file.
@@ -41,6 +50,11 @@ not a backup.
   northstream-2026-11-28-1440.sql.gz 488 bytes`; `gzip -t` passes; header
   confirms a real MariaDB mysqldump of `xdhb2564_northstream` (10.11.19).
   Small because the database has no tables yet (0 CREATE TABLE statements).
+- Restore test 2026-11-29 ~00:55 CST: fresh dump
+  `northstream-2026-11-29-0655.sql.gz` (3,257 bytes, 17 CREATE TABLE
+  statements) restored into scratch DB `xdhb2564_northstream_restore` —
+  17 tables, row counts matching live exactly; live DB untouched; scratch
+  DB deleted. See "Restore procedures" above.
 
 ## Signing key — handling and recovery
 
