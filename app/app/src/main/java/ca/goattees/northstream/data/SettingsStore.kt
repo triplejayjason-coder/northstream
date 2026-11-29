@@ -24,6 +24,10 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
  * - Startup toggle: "Start NorthStream automatically at device startup",
  *   default Off (Phase 6 feature; the BootReceiver + toggle are foundation
  *   only in this skeleton).
+ * - Disabled sources (Phase 3): source ids the user switched off in
+ *   Settings → Sources. Disabled sources' channels are hidden from Home
+ *   (a channel still shows if it has a stream from an enabled source, or
+ *   from no source at all). Nothing is deleted; the choice is local only.
  * - API status: last fetch result + time, shown in Settings.
  */
 class SettingsStore(private val context: Context) {
@@ -33,6 +37,7 @@ class SettingsStore(private val context: Context) {
         private val KEY_START_ON_BOOT = booleanPreferencesKey("start_on_boot")
         private val KEY_API_LAST_FETCH = longPreferencesKey("api_last_fetch_ms")
         private val KEY_API_LAST_RESULT = stringPreferencesKey("api_last_result")
+        private val KEY_DISABLED_SOURCES = stringPreferencesKey("disabled_source_ids")
     }
 
     val bufferProfile: Flow<BufferProfile> =
@@ -54,6 +59,26 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.data.map { prefs ->
             prefs[KEY_API_LAST_RESULT] ?: "Never fetched"
         }
+
+    /** Source ids the user disabled in Settings → Sources (empty = all on). */
+    val disabledSourceIds: Flow<Set<Int>> =
+        context.settingsDataStore.data.map { prefs ->
+            prefs[KEY_DISABLED_SOURCES]
+                ?.split(",")
+                ?.mapNotNull { it.trim().toIntOrNull() }
+                ?.toSet() ?: emptySet()
+        }
+
+    suspend fun setSourceEnabled(sourceId: Int, enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[KEY_DISABLED_SOURCES]
+                ?.split(",")
+                ?.mapNotNull { it.trim().toIntOrNull() }
+                ?.toMutableSet() ?: mutableSetOf()
+            if (enabled) current.remove(sourceId) else current.add(sourceId)
+            prefs[KEY_DISABLED_SOURCES] = current.sorted().joinToString(",")
+        }
+    }
 
     suspend fun setBufferProfile(profile: BufferProfile) {
         context.settingsDataStore.edit { it[KEY_BUFFER_PROFILE] = profile.id }

@@ -25,6 +25,7 @@ import androidx.tv.material3.Card
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import ca.goattees.northstream.data.DiagnosticEntry
+import ca.goattees.northstream.data.SourceInfo
 import ca.goattees.northstream.playback.BufferProfile
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -35,6 +36,10 @@ import java.util.Locale
  * - Playback: buffer profile (Balanced / Stability / Low Latency).
  * - Startup: "Start NorthStream automatically at device startup"
  *   (default Off; Phase 6 feature, foundation only here).
+ * - Sources (Phase 3): enabled/approved sources from the backend, each
+ *   switchable on or off. Disabling a source hides its channels from
+ *   Home; it deletes nothing, and a stream still needs its own approval
+ *   before it can play.
  * - API status: last fetch result + time.
  * - Diagnostics viewer entry point.
  */
@@ -46,6 +51,10 @@ fun SettingsScreen(
     apiLastFetchText: String,
     appVersionText: String,
     backendVersionText: String,
+    sources: List<SourceInfo>,
+    sourcesStatus: String,
+    disabledSourceIds: Set<Int>,
+    onToggleSource: (SourceInfo, Boolean) -> Unit,
     onSelectBufferProfile: (BufferProfile) -> Unit,
     onToggleStartOnBoot: (Boolean) -> Unit,
     onOpenDiagnostics: () -> Unit,
@@ -146,6 +155,61 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color(0xFFCCCCCC)
                 )
+            }
+
+            item {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Sources",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Color.White
+                )
+                Text(
+                    text = "Only sources that are enabled and approved on the backend " +
+                        "are listed. Switching one off hides its channels from Home. " +
+                        "It deletes nothing, and a stream still needs its own " +
+                        "approval before it can play.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color(0xFFCCCCCC)
+                )
+            }
+            if (sources.isEmpty()) {
+                item {
+                    Text(
+                        text = sourcesStatus,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(0xFFCCCCCC)
+                    )
+                }
+            } else {
+                items(sources) { source ->
+                    val enabled = source.id !in disabledSourceIds
+                    Card(onClick = {}) {
+                        Column(modifier = Modifier.padding(20.dp)) {
+                            Text(
+                                text = source.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White
+                            )
+                            val detail = buildList {
+                                if (source.type.isNotEmpty()) add(source.type)
+                                source.attribution
+                                    ?.takeIf { it.isNotEmpty() }?.let { add(it) }
+                            }.joinToString(" · ")
+                            if (detail.isNotEmpty()) {
+                                Text(
+                                    text = detail,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color(0xFFCCCCCC)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(onClick = { onToggleSource(source, !enabled) }) {
+                                Text(if (enabled) "Enabled — tap to disable" else "Disabled — tap to enable")
+                            }
+                        }
+                    }
+                }
             }
 
             item {

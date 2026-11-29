@@ -3,19 +3,59 @@ package ca.goattees.northstream.data
 import kotlinx.serialization.Serializable
 
 /**
+ * A stream as served by the backend API (GET /api/v1/channels).
+ * Each stream carries its own referrer/user-agent (some sources require
+ * them) and its source. Only approved+active streams are ever served.
+ */
+@Serializable
+data class StreamInfo(
+    val id: Int = 0,
+    val title: String? = null,
+    val url: String = "",
+    val quality: String? = null,
+    val referrer: String? = null,
+    val user_agent: String? = null,
+    val source_id: Int? = null,
+    val source_name: String? = null
+)
+
+/**
  * A channel as served by the NorthStream backend API (GET /api/v1/channels).
- * The backend is not deployed yet, so parsing is lenient: unknown fields are
- * ignored and the API client accepts either {"channels": [...]} or a bare
- * JSON array. No channel is ever invented client-side — an empty catalogue
- * is shown honestly as empty.
+ * `id` is a JSON integer and `streams` is an array — the Phase 2 model
+ * (String id, single stream_url) could not decode the real payload.
+ * No channel is ever invented client-side — an empty catalogue is shown
+ * honestly as empty.
  */
 @Serializable
 data class Channel(
-    val id: String = "",
+    val id: Int = 0,
     val iptv_org_id: String? = null,
     val name: String = "",
+    val network: String? = null,
     val country: String? = null,
-    val stream_url: String? = null
+    val categories: List<String>? = null,
+    val languages: List<String>? = null,
+    val website: String? = null,
+    val streams: List<StreamInfo> = emptyList()
+) {
+    /** First playable stream, or null when the channel has none. */
+    val firstStream: StreamInfo? get() = streams.firstOrNull { it.url.isNotEmpty() }
+
+    /** First playable stream URL, or null when the channel has none. */
+    val streamUrl: String? get() = firstStream?.url
+}
+
+/**
+ * A source as served by GET /api/v1/sources (enabled AND approved only).
+ * Approving a source never approves its streams — those need their own
+ * stream_approvals decision before the channels endpoint serves them.
+ */
+@Serializable
+data class SourceInfo(
+    val id: Int = 0,
+    val name: String = "",
+    val type: String = "",
+    val attribution: String? = null
 )
 
 /** Result of one API fetch attempt, for honest UI status reporting. */

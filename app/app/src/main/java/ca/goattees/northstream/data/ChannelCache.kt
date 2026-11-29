@@ -4,14 +4,31 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+/** On-device per-channel management (Phase 3): favorites, hiding, local
+ * display rename, and manual ordering. One row per channel, created
+ * lazily — a channel with no row uses the defaults (not favorite, not
+ * hidden, API name, appended at the end of the order). */
+data class ChannelPrefs(
+    val channelId: Int,
+    val favorite: Boolean = false,
+    val hidden: Boolean = false,
+    val displayName: String? = null,
+    val sortOrder: Int = 0
+)
 
 /**
  * On-device cache (plain SQLite — Room is NOT in the offline dependency
  * closure, plan §15 deviation; same cache function, no new dependency).
  *
  * - channels: cache of the API channel list, populated when the backend is
- *   reachable. The home screen reads this when the backend is unreachable
- *   and labels it as cached data with its age.
+ *   reachable. The full channel JSON (streams included) is stored, so a
+ *   cached channel can still play when the backend is unreachable. The
+ *   home screen reads this when the backend is unreachable and labels it
+ *   as cached data with its age.
+ * - channel_prefs: favorites / hidden / display rename / sort order.
  * - diagnostics: bounded on-device log for the Anti-Freeze engine (§8.1) —
  *   rebuffer events, load errors, track changes, retry counts and recovery
  *   actions. Capped at ~200 entries; oldest dropped.
@@ -21,24 +38,19 @@ class ChannelCache(context: Context) :
 
     companion object {
         const val DATABASE_NAME = "northstream.db"
-        const val DATABASE_VERSION = 1
+        const val DATABASE_VERSION = 2
         const val MAX_DIAGNOSTIC_ENTRIES = 200
 
         private const val TABLE_CHANNELS = "channels"
         private const val TABLE_DIAGNOSTICS = "diagnostics"
+        private const val TABLE_PREFS = "channel_prefs"
     }
 
+    private val json = Json { ignoreUnknownKeys = true }
+
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL(
-            """CREATE TABLE $TABLE_CHANNELS (
-                id TEXT PRIMARY KEY,
-                iptv_org_id TEXT,
-                name TEXT,
-                country TEXT,
-                json TEXT,
-                cached_at INTEGER
-            )"""
-        )
+        createChannels(db)
+        createPrefs(db)
         db.execSQL(
             """CREATE TABLE $TABLE_DIAGNOSTICS (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -50,7 +62,39 @@ class ChannelCache(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // v1 skeleton: no migrations yet.
+        if (oldVersion < 2) {
+            // v1 cached the Phase 2 model (String id, no streams) — it
+            // cannot serve the Phase 3 model, so the cache is rebuilt from
+            // the API on the next fetch. Diagnostics are preserved.
+            db.execSQL("DROP TABLE IF EXISTS $TABLE_CHANNELS")
+            createChannels(db)
+            createPrefs(db)
+        }
+    }
+
+    private fun createChannels(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE $TABLE_CHANNELS (
+                id INTEGER PRIMARY KEY,
+                iptv_org_id TEXT,
+                name TEXT,
+                country TEXT,
+                json TEXT,
+                cached_at INTEGER
+            )"""
+        )
+    }
+
+    private fun createPrefs(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE $TABLE_PREFS (
+                channel_id INTEGER PRIMARY KEY,
+                favorite INTEGER NOT NULL DEFAULT 0,
+                hidden INTEGER NOT NULL DEFAULT 0,
+                display_name TEXT,
+                sort_order INTEGER NOT NULL DEFAULT 0
+            )"""
+        )
     }
 
     /** Replace the whole channel cache with a fresh API payload. */
@@ -66,13 +110,37 @@ class ChannelCache(context: Context) :
                     put("iptv_org_id", channel.iptv_org_id)
                     put("name", channel.name)
                     put("country", channel.country)
-                    // Keep the raw channel JSON for forward-compatibility.
-                    put("json", channelJson(channel))
+                    // Full channel JSON (streams included) — the cache is
+                    // only useful if a cached channel can still play.
+                    put("json", json.encodeToString(channel))
                     put("cached_at", now)
                 }
                 db.insertWithOnConflict(
                     TABLE_CHANNELS, null, values, SQLiteDatabase.CONFLICT_REPLACE
                 )
+            }
+            // Every cached channel gets a prefs row so ordering is stable:
+            // new channels append after the existing order.
+            var maxOrder = db.rawQuery(
+                "SELECT MAX(sort_order) FROM $TABLE_PREFS", null
+            ).use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getInt(0) else -1
+            }
+            for (channel in channels) {
+                val exists = db.rawQuery(
+                    "SELECT 1 FROM $TABLE_PREFS WHERE channel_id = ?",
+                    arrayOf(channel.id.toString())
+                ).use { cursor -> cursor.count > 0 }
+                if (!exists) {
+                    maxOrder++
+                    val values = ContentValues().apply {
+                        put("channel_id", channel.id)
+                        put("favorite", 0)
+                        put("hidden", 0)
+                        put("sort_order", maxOrder)
+                    }
+                    db.insert(TABLE_PREFS, null, values)
+                }
             }
             db.setTransactionSuccessful()
         } finally {
@@ -90,9 +158,14 @@ class ChannelCache(context: Context) :
             val orgCol = cursor.getColumnIndexOrThrow("iptv_org_id")
             val nameCol = cursor.getColumnIndexOrThrow("name")
             val countryCol = cursor.getColumnIndexOrThrow("country")
+            val jsonCol = cursor.getColumnIndexOrThrow("json")
             while (cursor.moveToNext()) {
-                out += Channel(
-                    id = cursor.getString(idCol),
+                val raw = cursor.getString(jsonCol)
+                val decoded = runCatching {
+                    raw?.let { json.decodeFromString<Channel>(it) }
+                }.getOrNull()
+                out += decoded ?: Channel(
+                    id = cursor.getInt(idCol),
                     iptv_org_id = cursor.getString(orgCol),
                     name = cursor.getString(nameCol),
                     country = cursor.getString(countryCol)
@@ -110,6 +183,103 @@ class ChannelCache(context: Context) :
             return if (cursor.moveToFirst()) cursor.getLong(0) else 0L
         }
     }
+
+    // ------------------------------------------------------------ channel prefs
+
+    /** All stored channel prefs, keyed by channel id. */
+    fun getChannelPrefs(): Map<Int, ChannelPrefs> {
+        val out = mutableMapOf<Int, ChannelPrefs>()
+        readableDatabase.query(
+            TABLE_PREFS, null, null, null, null, null, null
+        ).use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow("channel_id")
+            val favCol = cursor.getColumnIndexOrThrow("favorite")
+            val hidCol = cursor.getColumnIndexOrThrow("hidden")
+            val nameCol = cursor.getColumnIndexOrThrow("display_name")
+            val orderCol = cursor.getColumnIndexOrThrow("sort_order")
+            while (cursor.moveToNext()) {
+                val id = cursor.getInt(idCol)
+                out[id] = ChannelPrefs(
+                    channelId = id,
+                    favorite = cursor.getInt(favCol) == 1,
+                    hidden = cursor.getInt(hidCol) == 1,
+                    displayName = cursor.getString(nameCol),
+                    sortOrder = cursor.getInt(orderCol)
+                )
+            }
+        }
+        return out
+    }
+
+    fun setFavorite(channelId: Int, favorite: Boolean) =
+        updatePref(channelId) { it.put("favorite", if (favorite) 1 else 0) }
+
+    fun setHidden(channelId: Int, hidden: Boolean) =
+        updatePref(channelId) { it.put("hidden", if (hidden) 1 else 0) }
+
+    /** Null clears the local rename (the API name is shown again). */
+    fun setDisplayName(channelId: Int, name: String?) =
+        updatePref(channelId) { it.put("display_name", name) }
+
+    /** Swap the sort order of two channels (move up / move down). */
+    fun swapSortOrder(idA: Int, idB: Int) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val orderA = db.rawQuery(
+                "SELECT sort_order FROM $TABLE_PREFS WHERE channel_id = ?",
+                arrayOf(idA.toString())
+            ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else null }
+            val orderB = db.rawQuery(
+                "SELECT sort_order FROM $TABLE_PREFS WHERE channel_id = ?",
+                arrayOf(idB.toString())
+            ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else null }
+            if (orderA != null && orderB != null) {
+                db.execSQL(
+                    "UPDATE $TABLE_PREFS SET sort_order = ? WHERE channel_id = ?",
+                    arrayOf<Any?>(orderB, idA)
+                )
+                db.execSQL(
+                    "UPDATE $TABLE_PREFS SET sort_order = ? WHERE channel_id = ?",
+                    arrayOf<Any?>(orderA, idB)
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * Update-then-insert (no UPSERT: it needs SQLite 3.24, newer than the
+     * minSdk 21 floor). A brand-new row appends at the end of the order.
+     */
+    private fun updatePref(channelId: Int, fill: (ContentValues) -> Unit) {
+        val db = writableDatabase
+        val values = ContentValues().apply { fill(this) }
+        val updated = db.update(
+            TABLE_PREFS, values, "channel_id = ?", arrayOf(channelId.toString())
+        )
+        if (updated == 0) {
+            val maxOrder = db.rawQuery(
+                "SELECT MAX(sort_order) FROM $TABLE_PREFS", null
+            ).use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getInt(0) else -1
+            }
+            val insertValues = ContentValues().apply {
+                put("channel_id", channelId)
+                put("favorite", 0)
+                put("hidden", 0)
+                put("sort_order", maxOrder + 1)
+                fill(this)
+            }
+            db.insertWithOnConflict(
+                TABLE_PREFS, null, insertValues, SQLiteDatabase.CONFLICT_IGNORE
+            )
+        }
+    }
+
+    // -------------------------------------------------------------- diagnostics
 
     /** Append one diagnostics entry, then prune oldest beyond the cap. */
     fun addDiagnostic(type: String, message: String) {
@@ -150,13 +320,6 @@ class ChannelCache(context: Context) :
 
     fun clearDiagnostics() {
         writableDatabase.delete(TABLE_DIAGNOSTICS, null, null)
-    }
-
-    private fun channelJson(channel: Channel): String {
-        // Minimal hand-rolled JSON (no extra dependency); the cache table's
-        // structured columns are authoritative, this is a forward-compat blob.
-        fun esc(s: String?) = (s ?: "").replace("\\", "\\\\").replace("\"", "\\\"")
-        return """{"id":"${esc(channel.id)}","iptv_org_id":"${esc(channel.iptv_org_id)}","name":"${esc(channel.name)}","country":"${esc(channel.country)}","stream_url":"${esc(channel.stream_url)}"}"""
     }
 }
 

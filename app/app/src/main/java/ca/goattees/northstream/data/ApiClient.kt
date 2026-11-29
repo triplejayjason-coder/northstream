@@ -31,6 +31,7 @@ class ApiClient {
     companion object {
         const val BASE_URL = "https://northstream.goat-tees.ca"
         const val CHANNELS_URL = "$BASE_URL/api/v1/channels"
+        const val SOURCES_URL = "$BASE_URL/api/v1/sources"
         const val VERSION_URL = "$BASE_URL/api/v1/version"
     }
 
@@ -71,6 +72,32 @@ class ApiClient {
         }
     }
 
+    /**
+     * Sources the app may show (GET /api/v1/sources — enabled AND approved
+     * only, ordered by name). An empty list is honest: no source has been
+     * approved yet. Failure is reported, never silently treated as "none".
+     */
+    suspend fun fetchSources(): ApiResult<List<SourceInfo>> = withContext(Dispatchers.IO) {
+        try {
+            http.newCall(request(SOURCES_URL)).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext ApiResult.HttpError(
+                        response.code, "HTTP ${response.code}"
+                    )
+                }
+                val body = response.body?.string()
+                    ?: return@withContext ApiResult.Failure("Empty response body")
+                return@withContext try {
+                    ApiResult.Ok(parseSources(body))
+                } catch (e: Exception) {
+                    ApiResult.Failure("Unparseable sources payload: ${e.message}")
+                }
+            }
+        } catch (e: Exception) {
+            ApiResult.Failure(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
     suspend fun fetchVersion(): ApiResult<VersionInfo> = withContext(Dispatchers.IO) {
         try {
             http.newCall(request(VERSION_URL)).execute().use { response ->
@@ -94,15 +121,43 @@ class ApiClient {
 
     /**
      * Lenient channel parsing: accepts {"channels": [...]} or a bare array.
-     * Each entry is decoded with unknown keys ignored.
+     * Each entry is decoded on its own — one malformed entry is skipped
+     * instead of dropping the whole catalogue. If the payload held entries
+     * but none decoded, that is a parse failure, not an empty catalogue.
      */
     fun parseChannels(body: String): List<Channel> {
+        val array = payloadArray(body, "channels")
+        val decoded = array.mapNotNull { element ->
+            runCatching { json.decodeFromJsonElement<Channel>(element) }.getOrNull()
+        }
+        if (array.isNotEmpty() && decoded.isEmpty()) {
+            throw IllegalStateException(
+                "No channel entries decoded (${array.size} in payload)"
+            )
+        }
+        return decoded
+    }
+
+    /** Same lenient shape as parseChannels, for {"sources": [...]}. */
+    fun parseSources(body: String): List<SourceInfo> {
+        val array = payloadArray(body, "sources")
+        val decoded = array.mapNotNull { element ->
+            runCatching { json.decodeFromJsonElement<SourceInfo>(element) }.getOrNull()
+        }
+        if (array.isNotEmpty() && decoded.isEmpty()) {
+            throw IllegalStateException(
+                "No source entries decoded (${array.size} in payload)"
+            )
+        }
+        return decoded
+    }
+
+    private fun payloadArray(body: String, key: String): JsonArray {
         val element = json.parseToJsonElement(body)
-        val array: JsonArray = when (element) {
-            is JsonObject -> element["channels"] as? JsonArray ?: JsonArray(emptyList())
+        return when (element) {
+            is JsonObject -> element[key] as? JsonArray ?: JsonArray(emptyList())
             is JsonArray -> element
             else -> JsonArray(emptyList())
         }
-        return array.map { json.decodeFromJsonElement<Channel>(it) }
     }
 }

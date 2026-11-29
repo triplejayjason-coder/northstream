@@ -13,6 +13,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import ca.goattees.northstream.data.ChannelCache
@@ -99,6 +100,8 @@ class PlaybackEngine(
     private var surfaceView: SurfaceView? = null
 
     private var currentUrl: String? = null
+    private var currentReferrer: String? = null
+    private var currentUserAgent: String? = null
     private var currentProfile: BufferProfile = initialProfile
     private var resolvedProfile: BufferProfile =
         BufferProfile.resolveRequested(initialProfile, context)
@@ -119,6 +122,12 @@ class PlaybackEngine(
 
     /** Current stream URL, if any — used by MainActivity to save/restore playback state. */
     val currentStreamUrl: String? get() = currentUrl
+
+    /** Referer header of the current stream, if any — saved/restored with the URL. */
+    val currentStreamReferrer: String? get() = currentReferrer
+
+    /** User-Agent header of the current stream, if any — saved/restored with the URL. */
+    val currentStreamUserAgent: String? get() = currentUserAgent
 
     /** Current playback position — used by MainActivity to save/restore playback state. */
     val currentPositionMs: Long get() = player?.currentPosition ?: 0L
@@ -234,9 +243,17 @@ class PlaybackEngine(
         surfaceView = null
     }
 
-    /** Start playing a URL (a new playback session: counters reset). */
-    fun play(url: String) {
+    /**
+     * Start playing a URL (a new playback session: counters reset).
+     * Some streams require per-stream request headers — the backend serves
+     * them as `referrer` / `user_agent` on the stream, and they are sent
+     * as the HTTP `Referer` / `User-Agent` headers for every request this
+     * stream makes (playlist + segments). Null/blank means no header.
+     */
+    fun play(url: String, referrer: String? = null, userAgent: String? = null) {
         currentUrl = url
+        currentReferrer = referrer?.takeIf { it.isNotEmpty() }
+        currentUserAgent = userAgent?.takeIf { it.isNotEmpty() }
         recreationsThisSession = 0
         recoveryStepIndex = 0
         recoveryInFlight = false
@@ -247,8 +264,7 @@ class PlaybackEngine(
         }
         retryPolicy.retriesAllowed = true
         ensurePlayer()
-        val item = MediaItem.fromUri(url)
-        player?.setMediaItem(item)
+        player?.setMediaSource(buildMediaSource(url))
         player?.prepare()
         player?.play()
         startWatchdog()
@@ -289,7 +305,7 @@ class PlaybackEngine(
         val position = player?.currentPosition ?: 0L
         val wasPlaying = player?.isPlaying == true
         rebuildPlayer()
-        player?.setMediaItem(MediaItem.fromUri(url))
+        player?.setMediaSource(buildMediaSource(url))
         player?.prepare()
         if (position > 0) player?.seekTo(position)
         if (wasPlaying) player?.play()
@@ -310,12 +326,20 @@ class PlaybackEngine(
     }
 
     /** Restore after onStop release (called from Activity.onStart). */
-    fun restoreAfterStop(url: String?, positionMs: Long, wasPlaying: Boolean) {
+    fun restoreAfterStop(
+        url: String?,
+        positionMs: Long,
+        wasPlaying: Boolean,
+        referrer: String? = null,
+        userAgent: String? = null
+    ) {
         if (url == null) return
         currentUrl = url
+        currentReferrer = referrer?.takeIf { it.isNotEmpty() }
+        currentUserAgent = userAgent?.takeIf { it.isNotEmpty() }
         retryPolicy.retriesAllowed = true
         ensurePlayer()
-        player?.setMediaItem(MediaItem.fromUri(url))
+        player?.setMediaSource(buildMediaSource(url))
         player?.prepare()
         if (positionMs > 0) player?.seekTo(positionMs)
         if (wasPlaying) player?.play()
@@ -368,6 +392,28 @@ class PlaybackEngine(
         exo.addAnalyticsListener(analyticsListener)
         surfaceView?.let { exo.setVideoSurfaceView(it) }
         player = exo
+    }
+
+    /**
+     * Build the MediaSource for the current stream, with the stream's
+     * per-stream request headers. Media3 has no per-item header API on
+     * MediaItem itself, so the headers ride as default request properties
+     * on a fresh OkHttp data source factory for this source. The factory
+     * is rebuilt per stream (cheap — it holds no connections), so a
+     * header never leaks into a different stream. The retry policy is
+     * attached to every factory so recovery behaviour is unchanged.
+     */
+    private fun buildMediaSource(url: String): MediaSource {
+        val headers = mutableMapOf<String, String>()
+        currentReferrer?.takeIf { it.isNotEmpty() }?.let { headers["Referer"] = it }
+        currentUserAgent?.takeIf { it.isNotEmpty() }?.let { headers["User-Agent"] = it }
+        val dataSourceFactory = OkHttpDataSource.Factory(OkHttpClient())
+            .setDefaultRequestProperties(headers)
+        val factory = DefaultMediaSourceFactory(context)
+            .setDataSourceFactory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(retryPolicy)
+        mediaSourceFactory = factory
+        return factory.createMediaSource(MediaItem.fromUri(url))
     }
 
     private fun BufferProfile.resolved(requested: BufferProfile): BufferProfile =
@@ -458,14 +504,11 @@ class PlaybackEngine(
             2 -> {
                 log("recovery", "Step 3/4 ($reason): build a new MediaSource")
                 updateState { it.copy(recoveryStep = "Rebuilding stream source…") }
-                val factory = mediaSourceFactory
-                if (factory != null) {
-                    val position = exo.currentPosition
-                    exo.setMediaSource(factory.createMediaSource(MediaItem.fromUri(url)))
-                    exo.prepare()
-                    if (position > 0) exo.seekTo(position)
-                    exo.play()
-                }
+                val position = exo.currentPosition
+                exo.setMediaSource(buildMediaSource(url))
+                exo.prepare()
+                if (position > 0) exo.seekTo(position)
+                exo.play()
                 recoveryStepIndex = 3
                 recoveryInFlight = false
             }
@@ -494,7 +537,7 @@ class PlaybackEngine(
                 updateState { it.copy(recoveryStep = "Restarting player…") }
                 val position = exo.currentPosition
                 rebuildPlayer()
-                player?.setMediaItem(MediaItem.fromUri(url))
+                player?.setMediaSource(buildMediaSource(url))
                 player?.prepare()
                 if (position > 0) player?.seekTo(position)
                 player?.play()

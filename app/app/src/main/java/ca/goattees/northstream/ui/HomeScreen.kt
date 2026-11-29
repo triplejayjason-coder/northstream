@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -26,8 +25,16 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import ca.goattees.northstream.data.Channel
 
+/** One channel row on Home: a category and its channels, in user order. */
+data class CategoryGroup(val label: String, val channels: List<Channel>)
+
 /**
  * Home screen — 10-foot UI, D-pad navigation throughout.
+ *
+ * - Favorites row first (only when the user has favorites).
+ * - Then one row per category, channels in the user's order.
+ * - Each card shows the local display name, country and the source the
+ *   stream comes from.
  *
  * Honest states only: the channel list shows "No channels yet — the
  * catalogue is empty" when the API returns none, and cached data is
@@ -37,13 +44,17 @@ import ca.goattees.northstream.data.Channel
 @Composable
 fun HomeScreen(
     channels: List<Channel>,
+    favorites: List<Channel>,
+    groups: List<CategoryGroup>,
+    displayName: (Channel) -> String,
     backendStatus: String,
     isCachedData: Boolean,
     cacheAgeText: String?,
     onPlayTestStream: () -> Unit,
     onPlayChannel: (Channel) -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenDiagnostics: () -> Unit
+    onOpenDiagnostics: () -> Unit,
+    onManageChannels: () -> Unit
 ) {
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { firstFocus.requestFocus() }
@@ -121,20 +132,38 @@ fun HomeScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     Button(onClick = onOpenSettings) { Text("Settings") }
                     Button(onClick = onOpenDiagnostics) { Text("Diagnostics") }
+                    Button(onClick = onManageChannels) { Text("Manage channels") }
                 }
             }
 
-            item {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Channels",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White
-                )
+            if (favorites.isNotEmpty()) {
+                item {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Favorites",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Color.White
+                    )
+                }
+                favorites.forEach { channel ->
+                    item(key = "fav-${channel.id}") {
+                        ChannelCard(
+                            channel = channel,
+                            displayName = displayName(channel),
+                            onClick = { onPlayChannel(channel) }
+                        )
+                    }
+                }
             }
 
             if (channels.isEmpty()) {
                 item {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Channels",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Color.White
+                    )
                     Text(
                         text = "No channels yet — the catalogue is empty",
                         style = MaterialTheme.typography.bodyLarge,
@@ -142,27 +171,56 @@ fun HomeScreen(
                     )
                 }
             } else {
-                items(channels) { channel ->
-                    Card(
-                        onClick = { onPlayChannel(channel) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(20.dp)) {
-                            Text(
-                                text = channel.name.ifEmpty { channel.id },
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Color.White
+                groups.forEach { group ->
+                    item(key = "group-${group.label}") {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "${group.label} (${group.channels.size})",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = Color.White
+                        )
+                    }
+                    group.channels.forEach { channel ->
+                        item(key = "ch-${channel.id}") {
+                            ChannelCard(
+                                channel = channel,
+                                displayName = displayName(channel),
+                                onClick = { onPlayChannel(channel) }
                             )
-                            if (!channel.country.isNullOrEmpty()) {
-                                Text(
-                                    text = channel.country,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = Color(0xFFCCCCCC)
-                                )
-                            }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelCard(
+    channel: Channel,
+    displayName: String,
+    onClick: () -> Unit
+) {
+    val subtitle = listOfNotNull(
+        channel.country?.takeIf { it.isNotEmpty() },
+        channel.firstStream?.source_name?.takeIf { it.isNotEmpty() }
+    ).joinToString(" · ")
+    Card(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            Text(
+                text = displayName,
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.White
+            )
+            if (subtitle.isNotEmpty()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color(0xFFCCCCCC)
+                )
             }
         }
     }
