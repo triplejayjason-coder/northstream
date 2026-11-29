@@ -518,12 +518,21 @@ class PlaybackEngine(
                 retryPolicy.networkAvailable = true
                 updateState { it.copy(isOffline = false) }
                 log("network", "Connectivity returned — resuming")
-                val exo = player
-                if (exo != null && currentUrl != null &&
-                    (exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED)
-                ) {
-                    exo.prepare()
-                    exo.play()
+                // ExoPlayer must only be touched on the thread it was
+                // created on (main). This callback runs on the system's
+                // ConnectivityThread, so ALL player access — including the
+                // playbackState read — goes through the main-thread scope.
+                // Calling exo.prepare()/exo.play() here directly threw
+                // IllegalStateException on ConnectivityThread and killed
+                // the process (v0.1.1 crash).
+                scope.launch {
+                    val exo = player
+                    if (exo != null && currentUrl != null &&
+                        (exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED)
+                    ) {
+                        exo.prepare()
+                        exo.play()
+                    }
                 }
             }
 
@@ -532,7 +541,7 @@ class PlaybackEngine(
                 retryPolicy.networkAvailable = false
                 updateState { it.copy(isOffline = true) }
                 log("network", "Connectivity lost — retries paused, offline state shown")
-                player?.pause()
+                scope.launch { player?.pause() }
             }
         }
         networkCallback = callback
