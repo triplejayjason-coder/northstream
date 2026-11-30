@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.view.SurfaceView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -102,6 +103,7 @@ class PlaybackEngine(
     private var currentUrl: String? = null
     private var currentReferrer: String? = null
     private var currentUserAgent: String? = null
+    private var currentLabel: String? = null
     private var currentProfile: BufferProfile = initialProfile
     private var resolvedProfile: BufferProfile =
         BufferProfile.resolveRequested(initialProfile, context)
@@ -250,10 +252,11 @@ class PlaybackEngine(
      * as the HTTP `Referer` / `User-Agent` headers for every request this
      * stream makes (playlist + segments). Null/blank means no header.
      */
-    fun play(url: String, referrer: String? = null, userAgent: String? = null) {
+    fun play(url: String, referrer: String? = null, userAgent: String? = null, label: String? = null) {
         currentUrl = url
         currentReferrer = referrer?.takeIf { it.isNotEmpty() }
         currentUserAgent = userAgent?.takeIf { it.isNotEmpty() }
+        label?.takeIf { it.isNotEmpty() }?.let { currentLabel = it }
         recreationsThisSession = 0
         recoveryStepIndex = 0
         recoveryInFlight = false
@@ -283,6 +286,7 @@ class PlaybackEngine(
         retryPolicy.retriesAllowed = false
         stopWatchdog()
         player?.stop()
+        currentLabel = null
         updateState { it.copy(isPlaying = false) }
     }
 
@@ -413,7 +417,17 @@ class PlaybackEngine(
             .setDataSourceFactory(dataSourceFactory)
             .setLoadErrorHandlingPolicy(retryPolicy)
         mediaSourceFactory = factory
-        return factory.createMediaSource(MediaItem.fromUri(url))
+        // Every stream in the catalogue is HLS, but the player only treats a
+        // link as HLS when it ends in ".m3u8". Samsung's relay links
+        // (jmp2.uk/stvp-<id>) and Plex's links (epg.provider.plex.tv/...) have
+        // no extension, so the player fell back to treating the playlist text
+        // as plain media and failed with UnrecognizedInputFormatException.
+        // Stating the type explicitly fixes all of them.
+        val mediaItem = MediaItem.Builder()
+            .setUri(url)
+            .setMimeType(MimeTypes.APPLICATION_M3U8)
+            .build()
+        return factory.createMediaSource(mediaItem)
     }
 
     private fun BufferProfile.resolved(requested: BufferProfile): BufferProfile =
@@ -601,7 +615,10 @@ class PlaybackEngine(
     // -------------------------------------------------------------- helpers
 
     private fun log(type: String, message: String) {
-        runCatching { cache.addDiagnostic(type, message) }
+        // Tag every entry with the channel being played, so a photo of the
+        // log names the channel each error belongs to.
+        val tagged = currentLabel?.let { "[$it] $message" } ?: message
+        runCatching { cache.addDiagnostic(type, tagged) }
     }
 
     private fun updateState(transform: (PlaybackUiState) -> PlaybackUiState) {

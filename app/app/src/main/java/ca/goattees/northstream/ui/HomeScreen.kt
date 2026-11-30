@@ -19,6 +19,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Button
 import androidx.tv.material3.Card
 import androidx.tv.material3.MaterialTheme
@@ -142,6 +143,7 @@ fun HomeScreen(
                     Text(
                         text = "Favorites",
                         style = MaterialTheme.typography.titleLarge,
+                        fontSize = 28.sp,
                         color = Color.White
                     )
                 }
@@ -162,6 +164,7 @@ fun HomeScreen(
                     Text(
                         text = "Channels",
                         style = MaterialTheme.typography.titleLarge,
+                        fontSize = 28.sp,
                         color = Color.White
                     )
                     Text(
@@ -177,6 +180,7 @@ fun HomeScreen(
                         Text(
                             text = "${group.label} (${group.channels.size})",
                             style = MaterialTheme.typography.titleLarge,
+                            fontSize = 28.sp,
                             color = Color.White
                         )
                     }
@@ -213,13 +217,15 @@ private fun ChannelCard(
             Text(
                 text = displayName,
                 style = MaterialTheme.typography.titleMedium,
+                fontSize = 26.sp,
                 color = Color.White
             )
             if (subtitle.isNotEmpty()) {
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFFCCCCCC)
+                    fontSize = 18.sp,
+                    color = Color(0xFFE0E0E0)
                 )
             }
         }

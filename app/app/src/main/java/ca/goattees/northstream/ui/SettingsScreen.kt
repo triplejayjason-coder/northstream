@@ -1,5 +1,7 @@
 package ca.goattees.northstream.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -14,14 +16,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Button
 import androidx.tv.material3.Card
+import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import ca.goattees.northstream.data.DiagnosticEntry
@@ -244,7 +252,29 @@ fun DiagnosticsScreen(
     onBack: () -> Unit
 ) {
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    val context = LocalContext.current
+    var shareFailed by remember { mutableStateOf(false) }
     BackHandler(onBack = onBack)
+
+    fun shareLog() {
+        val text = buildString {
+            append("NorthStream diagnostics log — ${entries.size} entries, newest first\n\n")
+            entries.forEach { entry ->
+                append("${timeFormat.format(Date(entry.ts))}  ·  ${entry.type}\n${entry.message}\n\n")
+            }
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "NorthStream diagnostics log")
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        try {
+            context.startActivity(Intent.createChooser(intent, "Share diagnostics log"))
+            shareFailed = false
+        } catch (e: ActivityNotFoundException) {
+            shareFailed = true
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -266,6 +296,7 @@ fun DiagnosticsScreen(
                     color = Color.White
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Button(onClick = ::shareLog) { Text("Share log") }
                     Button(onClick = onClear) { Text("Clear log") }
                     Button(onClick = onBack) { Text("Back") }
                 }
@@ -275,29 +306,48 @@ fun DiagnosticsScreen(
                 text = "Playback stability log — rebuffers, load errors, track changes, " +
                     "retries and recovery actions. Kept on-device only, max ~200 entries.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color(0xFFCCCCCC)
+                fontSize = 18.sp,
+                color = Color(0xFFE0E0E0)
             )
+            if (shareFailed) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "No app on this TV can share text — use photos of this screen instead.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 18.sp,
+                    color = Color(0xFFE0E0E0)
+                )
+            }
             Spacer(modifier = Modifier.height(16.dp))
             if (entries.isEmpty()) {
                 Text(
                     text = "No diagnostics yet — play the test stream to generate entries.",
                     style = MaterialTheme.typography.bodyLarge,
-                    color = Color(0xFFCCCCCC)
+                    fontSize = 18.sp,
+                    color = Color(0xFFE0E0E0)
                 )
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(entries) { entry ->
-                        Card(onClick = {}) {
+                        Card(
+                            onClick = {},
+                            colors = CardDefaults.colors(
+                                containerColor = Color(0xFF1A1A1A),
+                                contentColor = Color.White
+                            )
+                        ) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 Text(
                                     text = "${timeFormat.format(Date(entry.ts))}  ·  ${entry.type}",
                                     style = MaterialTheme.typography.titleMedium,
+                                    fontSize = 22.sp,
                                     color = Color.White
                                 )
                                 Text(
                                     text = entry.message,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = Color(0xFFCCCCCC)
+                                    fontSize = 18.sp,
+                                    color = Color(0xFFE0E0E0)
                                 )
                             }
                         }

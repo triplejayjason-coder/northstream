@@ -123,14 +123,14 @@ class MainActivity : ComponentActivity() {
                         cacheAgeText = cacheAgeText,
                         onPlayTestStream = {
                             playerTitle = "Test Stream"
-                            engine.play(PlaybackEngine.TEST_STREAM_URL)
+                            engine.play(PlaybackEngine.TEST_STREAM_URL, label = "Test Stream")
                             screen = Screen.PLAYER
                         },
                         onPlayChannel = { channel ->
                             val stream = channel.firstStream
                             if (stream != null) {
                                 playerTitle = displayName(channel)
-                                engine.play(stream.url, stream.referrer, stream.user_agent)
+                                engine.play(stream.url, stream.referrer, stream.user_agent, label = displayName(channel))
                                 screen = Screen.PLAYER
                             }
                         },
