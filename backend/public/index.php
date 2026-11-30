@@ -10,6 +10,9 @@ declare(strict_types=1);
  *                                       → read-only public API v1 (src/Api.php)
  *   /admin/  /admin/login  /admin/settings  /admin/sources
  *   /admin/channels  /admin/duplicates  /admin/epg  /admin/logout
+ *   (also /admin-d2d08cfcf80f/* — the non-obvious admin path the
+ *    Phase 2 auth files redirect and post to; both prefixes route
+ *    to the same admin pages)
  *                                       → admin pages in ../admin/ (repo
  *                                         layout) or /home/xdhb2564/
  *                                         northstream-admin/ (host layout);
@@ -73,6 +76,20 @@ try {
     if (str_starts_with($path, '/api/v1/')) {
         Api::handle($path);
         exit;
+    }
+
+    // The admin also lives at its non-obvious path
+    // /admin-d2d08cfcf80f/*: the host's Phase 2 auth files (Auth.php,
+    // login.php, logout.php, settings.php) redirect and post there,
+    // while the repo's admin files use plain /admin/*. Route both
+    // prefixes to the same admin pages so sign-in works whichever
+    // file generation is on the host. (Found 2026-11-30: the secret
+    // login URL 404'd because no index.php version ever routed it —
+    // the admin sign-in never worked, unnoticed because no admin
+    // user exists yet.)
+    $secretAdmin = '/admin-d2d08cfcf80f';
+    if ($path === $secretAdmin || str_starts_with($path, $secretAdmin . '/')) {
+        $path = '/admin' . substr($path, strlen($secretAdmin));
     }
 
     // Admin pages: repo layout (../admin) or host layout
