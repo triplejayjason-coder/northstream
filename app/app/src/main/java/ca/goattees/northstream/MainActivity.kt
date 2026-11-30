@@ -127,10 +127,10 @@ class MainActivity : ComponentActivity() {
                             screen = Screen.PLAYER
                         },
                         onPlayChannel = { channel ->
-                            val stream = channel.firstStream
-                            if (stream != null) {
+                            val streams = channel.streams.filter { it.url.isNotEmpty() }
+                            if (streams.isNotEmpty()) {
                                 playerTitle = displayName(channel)
-                                engine.play(stream.url, stream.referrer, stream.user_agent, label = displayName(channel))
+                                engine.playChannel(streams, label = displayName(channel))
                                 screen = Screen.PLAYER
                             }
                         },

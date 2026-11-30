@@ -18,6 +18,7 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import ca.goattees.northstream.data.ChannelCache
+import ca.goattees.northstream.data.StreamInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -104,6 +105,15 @@ class PlaybackEngine(
     private var currentReferrer: String? = null
     private var currentUserAgent: String? = null
     private var currentLabel: String? = null
+
+    // Stream fallback (v0.2.2): the candidates for the channel being
+    // played, in order. The engine tries them in turn when a stream
+    // fails before it ever plays (e.g. CBC Television's first link
+    // returning 404) instead of failing the whole channel on one dead
+    // link. Single-candidate plays (test stream, deep link) keep a
+    // one-item list and behave exactly as before.
+    private var streamCandidates: List<StreamInfo> = emptyList()
+    private var candidateIndex = 0
     private var currentProfile: BufferProfile = initialProfile
     private var resolvedProfile: BufferProfile =
         BufferProfile.resolveRequested(initialProfile, context)
@@ -216,6 +226,11 @@ class PlaybackEngine(
         override fun onPlayerError(error: PlaybackException) {
             val message = error.message ?: error.javaClass.simpleName
             log("player_error", "${error.errorCodeName}: $message")
+            // Stream fallback (v0.2.2): a load-time failure on a stream
+            // that never played moves to the next candidate instead of
+            // failing the channel. When no fallback starts, the error
+            // is surfaced as before.
+            if (tryNextCandidate(error)) return
             updateState { it.copy(errorMessage = message) }
             // The retry policy / watchdog own recovery from here; the player
             // sits in STATE_IDLE until the ladder re-prepares it.
@@ -251,11 +266,31 @@ class PlaybackEngine(
      * them as `referrer` / `user_agent` on the stream, and they are sent
      * as the HTTP `Referer` / `User-Agent` headers for every request this
      * stream makes (playlist + segments). Null/blank means no header.
+     * A single URL is one candidate — the test stream and deep links
+     * behave exactly as before.
      */
     fun play(url: String, referrer: String? = null, userAgent: String? = null, label: String? = null) {
-        currentUrl = url
-        currentReferrer = referrer?.takeIf { it.isNotEmpty() }
-        currentUserAgent = userAgent?.takeIf { it.isNotEmpty() }
+        playCandidates(
+            listOf(StreamInfo(url = url, referrer = referrer, user_agent = userAgent)),
+            label
+        )
+    }
+
+    /**
+     * Start playing a channel: try its streams in order, falling back to
+     * the next one when a stream fails before it ever plays (v0.2.2). A
+     * channel with several variants (CBC Television has 14) no longer
+     * dies on one dead link — a 404 on the first variant moves straight
+     * to the second, and the Diagnostics log records each attempt.
+     */
+    fun playChannel(streams: List<StreamInfo>, label: String? = null) {
+        playCandidates(streams.filter { it.url.isNotEmpty() }, label)
+    }
+
+    private fun playCandidates(candidates: List<StreamInfo>, label: String?) {
+        if (candidates.isEmpty()) return
+        streamCandidates = candidates
+        candidateIndex = 0
         label?.takeIf { it.isNotEmpty() }?.let { currentLabel = it }
         recreationsThisSession = 0
         recoveryStepIndex = 0
@@ -267,11 +302,50 @@ class PlaybackEngine(
         }
         retryPolicy.retriesAllowed = true
         ensurePlayer()
-        player?.setMediaSource(buildMediaSource(url))
-        player?.prepare()
-        player?.play()
+        playCandidate(0)
         startWatchdog()
         registerNetworkCallback()
+    }
+
+    /** Load one candidate (URL + its own headers) into the player. */
+    private fun playCandidate(index: Int) {
+        val candidate = streamCandidates.getOrNull(index) ?: return
+        candidateIndex = index
+        currentUrl = candidate.url
+        currentReferrer = candidate.referrer?.takeIf { it.isNotEmpty() }
+        currentUserAgent = candidate.user_agent?.takeIf { it.isNotEmpty() }
+        recoveryStepIndex = 0
+        recoveryInFlight = false
+        player?.setMediaSource(buildMediaSource(candidate.url))
+        player?.prepare()
+        player?.play()
+    }
+
+    /**
+     * Advance to the next stream candidate after a load-time failure, if
+     * there is one. Returns true when a fallback started (the error is
+     * then not surfaced — the next stream may play). Returns false when
+     * the error stands and should be shown.
+     */
+    private fun tryNextCandidate(error: PlaybackException): Boolean {
+        if (hasPlayedOnce) return false
+        if (!networkAvailable) return false
+        if (candidateIndex + 1 >= streamCandidates.size) return false
+        // IO (2000s) and parsing (3000s) failures are load failures; a
+        // load timeout (1003) counts too. Decoder, DRM and audio errors
+        // do not — they would repeat on the next variant of the same
+        // channel, so advancing would only burn through the list.
+        val code = error.errorCode
+        if (!(code in 2000..3999 || code == PlaybackException.ERROR_CODE_TIMEOUT)) return false
+        val next = candidateIndex + 1
+        log(
+            "fallback",
+            "Stream ${candidateIndex + 1} failed (${error.errorCodeName}), " +
+                "trying stream ${next + 1} of ${streamCandidates.size}"
+        )
+        updateState { it.copy(errorMessage = null, recoveryStep = null) }
+        playCandidate(next)
+        return true
     }
 
     fun pause() {
@@ -286,6 +360,8 @@ class PlaybackEngine(
         retryPolicy.retriesAllowed = false
         stopWatchdog()
         player?.stop()
+        streamCandidates = emptyList()
+        candidateIndex = 0
         currentLabel = null
         updateState { it.copy(isPlaying = false) }
     }
