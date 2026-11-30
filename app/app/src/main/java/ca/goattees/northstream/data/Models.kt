@@ -36,6 +36,7 @@ data class Channel(
     val categories: List<String>? = null,
     val languages: List<String>? = null,
     val website: String? = null,
+    val logo: String? = null,
     val streams: List<StreamInfo> = emptyList()
 ) {
     /** First playable stream, or null when the channel has none. */
@@ -73,4 +74,38 @@ data class VersionInfo(
     val apk_url: String? = null,
     val sha256: String? = null,
     val changelog: String? = null
+)
+
+/**
+ * One programme in the TV guide (GET /api/v1/guide, Phase 5).
+ * start/stop are Unix seconds UTC.
+ */
+@Serializable
+data class GuideProgramme(
+    val title: String = "",
+    val description: String? = null,
+    val start: Long = 0,
+    val stop: Long = 0,
+    val icon: String? = null,
+    val categories: List<String>? = null
+)
+
+/** One channel's guide slice (GET /api/v1/guide, Phase 5). */
+@Serializable
+data class GuideChannel(
+    val channel_id: Int = 0,
+    val name: String = "",
+    val logo: String? = null,
+    val programmes: List<GuideProgramme> = emptyList()
+)
+
+/** Guide payload (GET /api/v1/guide, Phase 5). Programmes are ordered
+ * by start ASC. An empty "channels" array is a valid empty guide. */
+@Serializable
+data class GuideData(
+    val generated_at: String? = null,
+    val from: Long = 0,
+    val to: Long = 0,
+    val truncated: Boolean = false,
+    val channels: List<GuideChannel> = emptyList()
 )

@@ -33,6 +33,7 @@ class ApiClient {
         const val CHANNELS_URL = "$BASE_URL/api/v1/channels"
         const val SOURCES_URL = "$BASE_URL/api/v1/sources"
         const val VERSION_URL = "$BASE_URL/api/v1/version"
+        const val GUIDE_URL = "$BASE_URL/api/v1/guide"
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -120,6 +121,42 @@ class ApiClient {
     }
 
     /**
+     * TV guide (GET /api/v1/guide?from=<unix>&to=<unix>&channel_ids=<csv>,
+     * Phase 5). from/to are Unix seconds UTC. The backend guide endpoint
+     * may not exist yet — a 404 is reported honestly as an HttpError and
+     * the caller falls back to the cached guide; programmes are never
+     * invented. Empty "channels" is a valid empty guide.
+     */
+    suspend fun fetchGuide(
+        fromUnix: Long,
+        toUnix: Long,
+        channelIds: List<Int>? = null
+    ): ApiResult<GuideData> = withContext(Dispatchers.IO) {
+        val url = StringBuilder("$GUIDE_URL?from=$fromUnix&to=$toUnix")
+        if (!channelIds.isNullOrEmpty()) {
+            url.append("&channel_ids=").append(channelIds.joinToString(","))
+        }
+        try {
+            http.newCall(request(url.toString())).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext ApiResult.HttpError(
+                        response.code, "HTTP ${response.code}"
+                    )
+                }
+                val body = response.body?.string()
+                    ?: return@withContext ApiResult.Failure("Empty response body")
+                return@withContext try {
+                    ApiResult.Ok(parseGuide(body))
+                } catch (e: Exception) {
+                    ApiResult.Failure("Unparseable guide payload: ${e.message}")
+                }
+            }
+        } catch (e: Exception) {
+            ApiResult.Failure(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /**
      * Lenient channel parsing: accepts {"channels": [...]} or a bare array.
      * Each entry is decoded on its own — one malformed entry is skipped
      * instead of dropping the whole catalogue. If the payload held entries
@@ -152,6 +189,33 @@ class ApiClient {
         return decoded
     }
 
+    /**
+     * Lenient guide parsing: decodes the GuideData envelope, then each
+     * channel entry on its own — one malformed channel entry is skipped
+     * instead of dropping the whole guide. An empty "channels" array is
+     * a valid empty guide. If the payload held entries but none decoded,
+     * that is a parse failure, not an empty guide.
+     */
+    fun parseGuide(body: String): GuideData {
+        val element = json.parseToJsonElement(body)
+        val array = when (element) {
+            is JsonObject -> element["channels"] as? JsonArray ?: JsonArray(emptyList())
+            is JsonArray -> element
+            else -> JsonArray(emptyList())
+        }
+        val decoded = array.mapNotNull { entry ->
+            runCatching { json.decodeFromJsonElement<GuideChannel>(entry) }.getOrNull()
+        }
+        if (array.isNotEmpty() && decoded.isEmpty()) {
+            throw IllegalStateException(
+                "No guide channel entries decoded (${array.size} in payload)"
+            )
+        }
+        val envelope = runCatching {
+            json.decodeFromJsonElement<GuideData>(element)
+        }.getOrNull()
+        return (envelope ?: GuideData()).copy(channels = decoded)
+    }
     private fun payloadArray(body: String, key: String): JsonArray {
         val element = json.parseToJsonElement(body)
         return when (element) {

@@ -38,12 +38,13 @@ class ChannelCache(context: Context) :
 
     companion object {
         const val DATABASE_NAME = "northstream.db"
-        const val DATABASE_VERSION = 2
+        const val DATABASE_VERSION = 3
         const val MAX_DIAGNOSTIC_ENTRIES = 200
 
         private const val TABLE_CHANNELS = "channels"
         private const val TABLE_DIAGNOSTICS = "diagnostics"
         private const val TABLE_PREFS = "channel_prefs"
+        private const val TABLE_EPG = "epg_programmes"
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -51,6 +52,7 @@ class ChannelCache(context: Context) :
     override fun onCreate(db: SQLiteDatabase) {
         createChannels(db)
         createPrefs(db)
+        createEpg(db)
         db.execSQL(
             """CREATE TABLE $TABLE_DIAGNOSTICS (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -69,6 +71,11 @@ class ChannelCache(context: Context) :
             db.execSQL("DROP TABLE IF EXISTS $TABLE_CHANNELS")
             createChannels(db)
             createPrefs(db)
+        }
+        if (oldVersion < 3) {
+            // v3 adds the Phase 5 EPG cache only. Channels, prefs and
+            // diagnostics are preserved untouched.
+            createEpg(db)
         }
     }
 
@@ -95,6 +102,124 @@ class ChannelCache(context: Context) :
                 sort_order INTEGER NOT NULL DEFAULT 0
             )"""
         )
+    }
+
+    /**
+     * EPG cache (Phase 5): one row per programme. Times are stored in
+     * milliseconds UTC; cached_at is stamped at replace time so the
+     * guide's age can be reported like the channel cache's age.
+     * Channel names/logos are NOT stored here — the caller resolves them
+     * from the channel list, so a rename never leaves the guide stale.
+     */
+    private fun createEpg(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS $TABLE_EPG (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel_id INTEGER,
+                title TEXT,
+                description TEXT,
+                start_ms INTEGER,
+                stop_ms INTEGER,
+                icon TEXT,
+                categories_json TEXT,
+                cached_at INTEGER
+            )"""
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_epg_channel_start " +
+                "ON $TABLE_EPG (channel_id, start_ms)"
+        )
+    }
+
+    /** Replace the whole EPG cache with a fresh guide payload. */
+    fun replaceGuide(channels: List<GuideChannel>) {
+        val db = writableDatabase
+        val now = System.currentTimeMillis()
+        db.beginTransaction()
+        try {
+            db.delete(TABLE_EPG, null, null)
+            for (channel in channels) {
+                for (programme in channel.programmes) {
+                    val values = ContentValues().apply {
+                        put("channel_id", channel.channel_id)
+                        put("title", programme.title)
+                        put("description", programme.description)
+                        put("start_ms", programme.start * 1_000)
+                        put("stop_ms", programme.stop * 1_000)
+                        put("icon", programme.icon)
+                        put(
+                            "categories_json",
+                            programme.categories?.let { json.encodeToString(it) }
+                        )
+                        put("cached_at", now)
+                    }
+                    db.insert(TABLE_EPG, null, values)
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * Cached guide overlapping [fromMs, toMs), grouped per channel in
+     * start order. channelIds null = all cached channels. Names/logos
+     * come back empty — resolve them from the channel list.
+     */
+    fun getGuide(
+        channelIds: List<Int>?,
+        fromMs: Long,
+        toMs: Long
+    ): List<GuideChannel> {
+        val args = mutableListOf<String>()
+        val where = StringBuilder("stop_ms > ? AND start_ms < ?")
+        args += fromMs.toString()
+        args += toMs.toString()
+        if (!channelIds.isNullOrEmpty()) {
+            val placeholders = channelIds.joinToString(",") { "?" }
+            where.append(" AND channel_id IN ($placeholders)")
+            channelIds.forEach { args += it.toString() }
+        }
+        val grouped = linkedMapOf<Int, MutableList<GuideProgramme>>()
+        readableDatabase.query(
+            TABLE_EPG, null, where.toString(), args.toTypedArray(),
+            null, null, "channel_id ASC, start_ms ASC"
+        ).use { cursor ->
+            val chCol = cursor.getColumnIndexOrThrow("channel_id")
+            val titleCol = cursor.getColumnIndexOrThrow("title")
+            val descCol = cursor.getColumnIndexOrThrow("description")
+            val startCol = cursor.getColumnIndexOrThrow("start_ms")
+            val stopCol = cursor.getColumnIndexOrThrow("stop_ms")
+            val iconCol = cursor.getColumnIndexOrThrow("icon")
+            val catCol = cursor.getColumnIndexOrThrow("categories_json")
+            while (cursor.moveToNext()) {
+                val categories = cursor.getString(catCol)?.let { raw ->
+                    runCatching { json.decodeFromString<List<String>>(raw) }.getOrNull()
+                }
+                val programme = GuideProgramme(
+                    title = cursor.getString(titleCol) ?: "",
+                    description = cursor.getString(descCol),
+                    start = cursor.getLong(startCol) / 1_000,
+                    stop = cursor.getLong(stopCol) / 1_000,
+                    icon = cursor.getString(iconCol),
+                    categories = categories
+                )
+                grouped.getOrPut(cursor.getInt(chCol)) { mutableListOf() } += programme
+            }
+        }
+        return grouped.map { (channelId, programmes) ->
+            GuideChannel(channel_id = channelId, programmes = programmes)
+        }
+    }
+
+    /** Timestamp (ms) of the newest cached programme row, or 0 if never cached. */
+    fun getGuideTimeMs(): Long {
+        readableDatabase.rawQuery(
+            "SELECT MAX(cached_at) FROM $TABLE_EPG", null
+        ).use { cursor ->
+            return if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else 0L
+        }
     }
 
     /** Replace the whole channel cache with a fresh API payload. */

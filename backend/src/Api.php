@@ -8,6 +8,8 @@ declare(strict_types=1);
  *   GET /api/v1/channels — channels with at least one approved+active stream
  *   GET /api/v1/sources  — sources that are enabled AND approved (Phase 3)
  *   GET /api/v1/version  — the app_versions row where is_current = 1
+ *   GET /api/v1/guide    — EPG payload (Phase 5; frozen contract, see below)
+ *   GET /api/v1/guide.xml — subset XMLTV export, gzipped (Phase 5)
  *
  * Rules (plan §14):
  * - READ-ONLY. There are no write endpoints in v1, and none are added here.
@@ -66,6 +68,16 @@ final class Api
             return;
         }
 
+        if ($path === '/api/v1/guide') {
+            self::guide($pdo);
+            return;
+        }
+
+        if ($path === '/api/v1/guide.xml') {
+            self::guideXml($pdo);
+            return;
+        }
+
         self::json(404, ['error' => 'Not found.']);
     }
 
@@ -102,6 +114,19 @@ final class Api
         );
         $stmt->execute();
 
+        // First in_use logo per channel (one query, first row wins).
+        $logos = [];
+        $logoStmt = $pdo->prepare(
+            'SELECT channel_id, url FROM logos WHERE in_use = 1 AND channel_id IS NOT NULL ORDER BY id ASC'
+        );
+        $logoStmt->execute();
+        foreach ($logoStmt->fetchAll() as $logoRow) {
+            $lid = (int) $logoRow['channel_id'];
+            if (!isset($logos[$lid])) {
+                $logos[$lid] = (string) $logoRow['url'];
+            }
+        }
+
         $channels = [];
         foreach ($stmt->fetchAll() as $row) {
             $cid = (int) $row['id'];
@@ -115,6 +140,9 @@ final class Api
                     'categories'  => self::decodeJson((string) ($row['categories'] ?? '')),
                     'languages'   => self::decodeJson((string) ($row['languages'] ?? '')),
                     'website'     => $row['website'],
+                    // Additive (Phase 5): first in_use logo URL, or null.
+                    // Old app versions ignore unknown keys.
+                    'logo'        => $logos[$cid] ?? null,
                     'streams'     => [],
                 ];
             }
@@ -192,6 +220,206 @@ final class Api
             'min_version_code'   => (int) ($row['min_version_code'] ?? 0),
             'released_at'        => $row['released_at'],
         ]);
+    }
+
+    /**
+     * GUIDE CONTRACT (Phase 5 — FROZEN; the app is built against this
+     * shape, do not change it):
+     *   GET /api/v1/guide?from=<unix>&to=<unix>&channel_ids=<csv>
+     *   from/to are Unix seconds UTC; defaults from=now-2h, to=now+24h;
+     *   the window is clamped to max 7 days; to must be > from else 400.
+     *   channel_ids is an optional CSV of channel ids; absent = all
+     *   channels with guide data in the window.
+     *   200: {"generated_at": "<ISO-8601 UTC>", "from": <unix>,
+     *         "to": <unix>, "truncated": bool,
+     *         "channels": [{"channel_id": int, "name": string,
+     *           "logo": string|null,
+     *           "programmes": [{"title": string, "description": string|null,
+     *             "start": <unix>, "stop": <unix>, "icon": string|null,
+     *             "categories": [string]}]}]}
+     *   Programmes ordered by start ASC, channels by name ASC, only
+     *   programmes overlapping [from, to). Capped at 10,000 programmes
+     *   total; truncated=true when capped. No guide data honestly
+     *   returns {"channels": []}.
+     */
+    private static function guide(PDO $pdo): void
+    {
+        $now = time();
+        $from = self::queryInt('from', $now - 2 * 3600);
+        $to = self::queryInt('to', $now + 24 * 3600);
+        if ($from === null || $to === null) {
+            self::json(400, ['error' => 'from and to must be Unix timestamps (seconds).']);
+            return;
+        }
+        if ($to <= $from) {
+            self::json(400, ['error' => 'to must be after from.']);
+            return;
+        }
+        // Clamp the window to max 7 days (clamp, not error).
+        $maxWindow = 7 * 86400;
+        if ($to - $from > $maxWindow) {
+            $to = $from + $maxWindow;
+        }
+
+        $channelIds = self::queryChannelIds('channel_ids');
+        $fromDt = gmdate('Y-m-d H:i:s', $from);
+        $toDt = gmdate('Y-m-d H:i:s', $to);
+
+        // One row per programme, channels by name ASC, programmes by
+        // start ASC. LIMIT 10001 detects the 10,000-programme cap.
+        $sql = 'SELECT c.id AS channel_id, c.name AS channel_name,'
+            . ' p.title AS title, p.description AS description,'
+            . ' p.start_at AS start_at, p.end_at AS end_at,'
+            . ' p.icon_url AS icon_url, p.categories AS categories'
+            . ' FROM programmes p JOIN channels c ON c.id = p.channel_id'
+            . " WHERE p.start_at < ? AND p.end_at > ?";
+        $params = [$toDt, $fromDt];
+        if ($channelIds !== null) {
+            $placeholders = implode(',', array_fill(0, count($channelIds), '?'));
+            $sql .= ' AND p.channel_id IN (' . $placeholders . ')';
+            $params = array_merge($params, $channelIds);
+        }
+        $sql .= ' ORDER BY c.name ASC, p.start_at ASC LIMIT 10001';
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll();
+
+        $truncated = count($rows) > 10000;
+        if ($truncated) {
+            array_pop($rows);
+        }
+
+        // First in_use logo per channel in this result set.
+        $logos = [];
+        if ($rows !== []) {
+            $ids = array_values(array_unique(array_map(
+                static fn (array $r): int => (int) $r['channel_id'],
+                $rows
+            )));
+            $placeholders = implode(',', array_fill(0, count($ids), '?'));
+            $logoStmt = $pdo->prepare(
+                'SELECT channel_id, url FROM logos WHERE in_use = 1 AND channel_id IN ('
+                . $placeholders . ') ORDER BY id ASC'
+            );
+            $logoStmt->execute($ids);
+            foreach ($logoStmt->fetchAll() as $logoRow) {
+                $lid = (int) $logoRow['channel_id'];
+                if (!isset($logos[$lid])) {
+                    $logos[$lid] = (string) $logoRow['url'];
+                }
+            }
+        }
+
+        $channels = [];
+        foreach ($rows as $row) {
+            $cid = (int) $row['channel_id'];
+            if (!isset($channels[$cid])) {
+                $channels[$cid] = [
+                    'channel_id' => $cid,
+                    'name' => (string) $row['channel_name'],
+                    'logo' => $logos[$cid] ?? null,
+                    'programmes' => [],
+                ];
+            }
+            $cats = self::decodeJson((string) ($row['categories'] ?? ''));
+            $channels[$cid]['programmes'][] = [
+                'title' => (string) $row['title'],
+                'description' => $row['description'] !== null ? (string) $row['description'] : null,
+                'start' => self::utcTimestamp((string) $row['start_at']),
+                'stop' => self::utcTimestamp((string) $row['end_at']),
+                'icon' => $row['icon_url'] !== null ? (string) $row['icon_url'] : null,
+                'categories' => is_array($cats) ? array_values(array_map('strval', $cats)) : [],
+            ];
+        }
+
+        self::json(200, [
+            'generated_at' => gmdate('c', $now),
+            'from' => $from,
+            'to' => $to,
+            'truncated' => $truncated,
+            'channels' => array_values($channels),
+        ]);
+    }
+
+    /**
+     * GET /api/v1/guide.xml — streams the combined subset guide.xml.gz
+     * written by the importer (Content-Type: application/gzip).
+     * 404 JSON {"error": "Guide export not generated yet"} when the file
+     * does not exist yet. Nothing is generated on a client request.
+     */
+    private static function guideXml(PDO $pdo): void
+    {
+        $dir = is_dir('/home/xdhb2564/northstream-cache/epg')
+            ? '/home/xdhb2564/northstream-cache/epg'
+            : rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR) . '/northstream-epg';
+        $file = $dir . '/guide.xml.gz';
+        if (!is_file($file) || !is_readable($file)) {
+            self::json(404, ['error' => 'Guide export not generated yet']);
+            return;
+        }
+        $size = filesize($file);
+        if ($size === false) {
+            self::json(404, ['error' => 'Guide export not generated yet']);
+            return;
+        }
+        $fh = fopen($file, 'rb');
+        if ($fh === false) {
+            self::json(500, ['error' => 'Internal server error.']);
+            return;
+        }
+        http_response_code(200);
+        header('Content-Type: application/gzip');
+        header('Content-Disposition: attachment; filename="guide.xml.gz"');
+        header('Content-Length: ' . $size);
+        header('Cache-Control: no-cache');
+        fpassthru($fh);
+        fclose($fh);
+    }
+
+    /** @return int|null integer query param, or null when not a valid integer */
+    private static function queryInt(string $key, int $default): ?int
+    {
+        $raw = $_GET[$key] ?? null;
+        if ($raw === null || $raw === '') {
+            return $default;
+        }
+        if (!preg_match('/^-?\d+$/', (string) $raw)) {
+            return null;
+        }
+        return (int) $raw;
+    }
+
+    /**
+     * DATETIME stored in UTC → Unix timestamp. The ' UTC' suffix makes
+     * the parse independent of the host PHP default timezone (the
+     * WHC server time is not UTC, so a bare strtotime() would shift
+     * every programme by hours).
+     */
+    private static function utcTimestamp(string $datetime): int
+    {
+        $ts = strtotime($datetime . ' UTC');
+        return $ts === false ? 0 : $ts;
+    }
+
+    /**
+     * Parse ?channel_ids=1,2,3 into a list of ints.
+     * @return int[]|null null when the param is absent (all channels);
+     *   an empty array when present but with no valid ids (matches none).
+     */
+    private static function queryChannelIds(string $key): ?array
+    {
+        $raw = $_GET[$key] ?? null;
+        if ($raw === null || trim((string) $raw) === '') {
+            return null;
+        }
+        $ids = [];
+        foreach (explode(',', (string) $raw) as $part) {
+            $part = trim($part);
+            if (preg_match('/^\d+$/', $part)) {
+                $ids[] = (int) $part;
+            }
+        }
+        return array_values(array_unique($ids));
     }
 
     /** @return mixed decoded JSON, or null when the column is empty/invalid */

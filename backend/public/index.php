@@ -6,9 +6,10 @@ declare(strict_types=1);
  *
  * Routes:
  *   /api/v1/channels  /api/v1/sources  /api/v1/version
+ *   /api/v1/guide  /api/v1/guide.xml
  *                                       → read-only public API v1 (src/Api.php)
  *   /admin/  /admin/login  /admin/settings  /admin/sources
- *   /admin/channels  /admin/duplicates  /admin/logout
+ *   /admin/channels  /admin/duplicates  /admin/epg  /admin/logout
  *                                       → admin pages in ../admin/ (repo
  *                                         layout) or /home/xdhb2564/
  *                                         northstream-admin/ (host layout);
@@ -90,6 +91,7 @@ try {
         '/admin/sources'    => 'sources.php',
         '/admin/channels'   => 'channels.php',
         '/admin/duplicates' => 'duplicates.php',
+        '/admin/epg'        => 'epg.php',
     ];
     if (isset($adminRoutes[$path])) {
         $file = $adminDir . '/' . $adminRoutes[$path];

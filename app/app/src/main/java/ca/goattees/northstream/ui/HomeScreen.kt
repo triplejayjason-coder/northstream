@@ -55,7 +55,8 @@ fun HomeScreen(
     onPlayChannel: (Channel) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenDiagnostics: () -> Unit,
-    onManageChannels: () -> Unit
+    onManageChannels: () -> Unit,
+    onOpenGuide: () -> Unit
 ) {
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { firstFocus.requestFocus() }
@@ -131,6 +132,7 @@ fun HomeScreen(
 
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Button(onClick = onOpenGuide) { Text("TV guide") }
                     Button(onClick = onOpenSettings) { Text("Settings") }
                     Button(onClick = onOpenDiagnostics) { Text("Diagnostics") }
                     Button(onClick = onManageChannels) { Text("Manage channels") }

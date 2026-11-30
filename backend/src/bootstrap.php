@@ -25,3 +25,4 @@ require_once $srcDir . '/RateLimiter.php';
 require_once $srcDir . '/Api.php';
 require_once $srcDir . '/AdminView.php';
 require_once $srcDir . '/DuplicateDetector.php';
+require_once $srcDir . '/EpgParser.php';

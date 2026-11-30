@@ -46,6 +46,7 @@ final class AdminView
                 . ' &middot; <a href="/admin/sources">Sources</a>'
                 . ' &middot; <a href="/admin/channels">Channels</a>'
                 . ' &middot; <a href="/admin/duplicates">Duplicates</a>'
+                . ' &middot; <a href="/admin/epg">EPG</a>'
                 . ' &middot; <a href="/admin/settings">Settings</a>'
                 . ' &middot; <a href="/admin/logout">Log out</a>';
         }

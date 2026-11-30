@@ -345,3 +345,219 @@ fixed blocklist store, and proceeds through the stages. If a
 checkpoint ever does need clearing, the safe step is the `--fresh`
 flag (discards the checkpoint and restarts from zero) — never hand-edit
 the `jobs` row.
+
+---
+
+# Phase 5 — EPG import + guide API (2026-11-30)
+
+No cron jobs are created by this repo — the line below is copy-paste
+into cPanel → Cron Jobs, and only after the steps in this section.
+Nothing in Phase 5 touches migration 004, any approval file, or any
+stream/channel approval state.
+
+## Phase 5.1 — Apply migration 005
+
+In phpMyAdmin, open `xdhb2564_northstream` → Import tab → choose
+`backend/migrations/005-phase5-epg.sql` → Go. It is idempotent
+(re-importing is safe). It creates the `programmes` table and seeds
+the 4 FAST `epg_sources` rows (Pluto / Plex / Samsung / Xumo).
+The iptv-org grabber source row is NOT seeded here — the grabber
+wrapper creates it only when it first runs (see 5.5).
+
+Verify afterwards: `programmes` exists with its
+`uq_programmes_channel_source_start` unique key, and
+`SELECT COUNT(*) FROM epg_sources` returns 4.
+
+## Phase 5.2 — Copy the new files
+
+```text
+backend/migrations/005-phase5-epg.sql
+                  → applied via phpMyAdmin (5.1), not copied to the host
+backend/src/EpgParser.php
+backend/src/Api.php, AdminView.php, bootstrap.php
+                  →  /home/xdhb2564/northstream-src/     (alongside the other src/*.php)
+backend/jobs/import-epg.php, import-epg-grabber.php
+                  →  /home/xdhb2564/northstream-jobs/     (outside web root)
+backend/admin/epg.php
+                  →  /home/xdhb2564/northstream-admin/   (alongside the other admin/*.php)
+backend/public/index.php
+                  →  re-copy over the Phase 2/3 file in the docroot
+```
+
+`public/index.php` resolves its `src/` and `admin/` paths
+layout-agnostically (repo layout first, then host layout), so
+re-copying it is safe — no host patching. Do NOT copy `jobs/` or
+`src/` into the docroot. The EPG job needs no config of its own —
+it uses the host config from step (b).
+
+Also create the cache directory the importer writes into
+(outside the web root; the importer creates it if missing):
+
+```sh
+mkdir -p /home/xdhb2564/northstream-cache/epg
+mkdir -p /home/xdhb2564/northstream-logs
+```
+
+## Phase 5.3 — Cron line (ONE line, daily)
+
+Daily at 06:00 — after the source imports (04:00 Pluto, 04:30 Plex,
+05:00 Samsung, 05:30 Xumo), so the guide is built from the freshest
+catalogue. One invocation imports all four feeds (~55,000
+programmes on 2026-11-30 data) and finishes inside a single CLI run;
+`--max-chunks` is still honoured and a bounded run resumes from the
+`jobs`-table checkpoint on the next invocation.
+
+```text
+0 6 * * * /usr/local/bin/php /home/xdhb2564/northstream-jobs/import-epg.php >> /home/xdhb2564/northstream-logs/import-epg.log 2>&1
+```
+
+Manual runs: `php import-epg.php --dry-run` (fetch + parse + report,
+no DB writes), `php import-epg.php --report` (missing-guide report
+from the DB, no fetch, no writes), `php import-epg.php --fresh`
+(discard checkpoints and restart), `php import-epg.php --force`
+(re-run within 24h), `php import-epg.php --source=plex-ca`
+(one source only — note this does NOT rewrite the combined
+`guide.xml.gz`; a full run does that).
+
+## Phase 5.4 — What the importer does (for the first-run watch)
+
+1. Per source, fetches the verified FAST XMLTV feed (URLs in the job
+   header and in migration 005): Pluto CA, Plex CA, Samsung TV Plus
+   CA, Xumo Play. A failed fetch or a suspiciously small file fails
+   that source's run WITHOUT touching stored data.
+2. Stream-parses with `XMLReader` (never DOM, never a full-file
+   array) via the shared `src/EpgParser.php`. Malformed programme
+   elements are skipped and counted, never fatal.
+3. Builds the coverable set — channels with >=1 approved+active
+   stream from that source — and upserts `epg_mappings` ONLY on an
+   EXACT `tvg-id` match (`feeds.feed_id` == guide `<channel id>`),
+   confidence 1.0. No fuzzy matching. Partial coverage is expected
+   and reported honestly in `<slug>-epg-report.json`.
+4. Upserts programmes for mapped channels only, prunes programmes
+   ended >6h ago, and writes the subset guide
+   (`<slug>-guide.xml.gz`) plus the report into
+   `/home/xdhb2564/northstream-cache/epg/`. A full run also writes
+   the combined `guide.xml.gz` + `epg-report.json` that
+   `GET /api/v1/guide.xml` serves.
+5. Writes ONLY `epg_mappings`, `programmes`, `epg_sources`
+   (last_fetch/status) and `jobs`. It never touches streams/channels
+   approval state and never writes `stream_approvals` or
+   `source_approvals`. Import never authorizes.
+
+Expected on 2026-11-30 probe data: Pluto 250 guide channels /
+6,400 programmes, Plex 465 / 23,978, Samsung 293 / 2,536, Xumo 438 /
+22,450 (55,364 total). Mapped counts depend on which streams are
+approved at run time — with the full free catalogue approved, expect
+Pluto 249, Plex 465, Samsung 293, Xumo 438 mapped.
+
+## Phase 5.5 — iptv-org grabber (SECOND path, optional, NOT default)
+
+The grabber is NOT scheduled by Phase 5 and NOT run by
+`import-epg.php`. It is the second path, for later, once the FAST
+path is proven live. Do NOT enable it until the FAST import has run
+clean at least once.
+
+Prerequisites (all by hand, once): a shallow clone of `iptv-org/epg`
+at `/home/xdhb2564/northstream-epg` with `npm install` run under
+Node 20 (the Phase 2 test checkout was
+`/home/xdhb2564/northstream-epg-test/epg` — a test directory, not
+the production path), plus a channels config listing the channels
+to grab. VERIFY the grab argv against the Phase 2 test logs in
+`/home/xdhb2564/northstream-epg-test/` before the first run.
+
+Optional cron line (only after the prerequisites above exist):
+
+```text
+0 6 * * * /usr/local/bin/php /home/xdhb2564/northstream-jobs/import-epg-grabber.php >> /home/xdhb2564/northstream-logs/import-epg-grabber.log 2>&1
+```
+
+The wrapper refuses Node 18 (ERR_REQUIRE_ESM — no output), fails
+loudly if the repo or the channels file is absent (the grabber
+itself logs "found 0 channel(s)" and exits 0 on a missing channels
+file), and fails the run when the produced guide has 0 programmes.
+An unchanged output is a WARNING, not a failure — the Phase 2 test
+proved repeat grabs are byte-identical. A failed grab never touches
+stored data. Feeding a validated `guide.xml` into the DB is a
+separate step: `php import-epg.php --source=iptv-org-grabber
+--guide-file=<output>`.
+
+## Phase 5.6 — Verification queries (run in phpMyAdmin AFTER the first import)
+
+Copy-paste; every count that must be 0 is marked. Run these before
+telling anyone the guide is live.
+
+```sql
+-- 1. Programmes stored per EPG source (sanity vs 5.4 expectations)
+SELECT es.name, COUNT(p.id) AS programmes,
+       COUNT(DISTINCT p.channel_id) AS channels_with_guide
+FROM epg_sources es LEFT JOIN programmes p ON p.epg_source_id = es.id
+GROUP BY es.id, es.name ORDER BY es.name;
+
+-- 2. Mappings per source (exact tvg-id matches only)
+SELECT es.name, COUNT(*) AS mappings
+FROM epg_mappings m JOIN epg_sources es ON es.id = m.epg_source_id
+GROUP BY es.id, es.name ORDER BY es.name;
+
+-- 3. Coverage per source: approved channels (this source) vs mapped.
+--    (The grabber row maps to the 'iptv-org' source: its streams live
+--    there, not under a source named 'iptv-org-grabber'.)
+SELECT es.name,
+       (SELECT COUNT(DISTINCT s.channel_id) FROM streams s
+         JOIN sources src ON src.id = s.source_id
+         AND src.name = CASE WHEN es.name = 'iptv-org-grabber' THEN 'iptv-org' ELSE es.name END
+         WHERE s.approval_status = 'approved' AND s.status = 'active') AS approved_channels,
+       (SELECT COUNT(*) FROM epg_mappings m WHERE m.epg_source_id = es.id) AS mapped_channels
+FROM epg_sources es ORDER BY es.name;
+
+-- 4. Programmes pointing at a channel with no approved+active stream
+--    (must be 0 — mappings are built from approved channels only, and
+--    stale mappings are removed with their programmes on each run)
+SELECT COUNT(*) AS programmes_for_unserved_channels
+FROM programmes p
+WHERE NOT EXISTS (
+  SELECT 1 FROM streams s WHERE s.channel_id = p.channel_id
+  AND s.approval_status = 'approved' AND s.status = 'active'
+);
+
+-- 5. §3.5 re-check — streams servable without approval. The EPG import
+--    must not change this number: it writes no approval state.
+--    (Must be 0 until a human approves streams with a documented basis;
+--    after the free-catalogue approval it must equal the approved count
+--    and nothing more — compare with the pre-Phase-5 value.)
+SELECT COUNT(*) AS servable_without_approval FROM streams
+WHERE approval_status = 'approved' AND status = 'active';
+
+-- 6. No programme row has an impossible window (must be 0)
+SELECT COUNT(*) AS bad_windows FROM programmes WHERE end_at <= start_at;
+
+-- 7. No programme row references a guide channel id that is not its
+--    channel's mapping (must be 0)
+SELECT COUNT(*) AS orphan_programmes
+FROM programmes p
+WHERE NOT EXISTS (
+  SELECT 1 FROM epg_mappings m WHERE m.channel_id = p.channel_id
+  AND m.epg_source_id = p.epg_source_id AND m.epg_channel_id = p.epg_channel_id
+);
+```
+
+Also check the API honestly serves the guide:
+`GET /api/v1/guide?token=<api_token>` → 200 with `channels` (empty
+array before the first import, populated after); with no token → 401.
+`GET /api/v1/guide.xml?token=<api_token>` → the gzipped subset guide
+before the first import → 404 JSON `{"error": "Guide export not
+generated yet"}`. `GET /api/v1/guide?from=9999999999&to=1000000000`
+→ 400 (to must be after from). `GET /api/v1/channels` gains a
+`logo` key per channel (first in_use logo URL, or null) — additive
+only; old app versions ignore unknown keys.
+
+## Phase 5.7 — Syntax check on the host (extends step g)
+
+This VM has no PHP binary, so syntax was NOT verified here. On the
+host, run `php -l` on every deployed PHP file (step g command now
+covers `northstream-jobs/import-epg.php`,
+`northstream-jobs/import-epg-grabber.php`, `northstream-src/EpgParser.php`,
+`northstream-src/Api.php`, `northstream-admin/epg.php`) before the
+first import run. The parse/mapping logic was validated here by
+simulating it in Python against the real downloaded feeds — see
+PHASE-5-PROGRESS.md — but that is not a substitute for `php -l` and
+a live run.

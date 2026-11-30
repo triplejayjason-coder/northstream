@@ -16,12 +16,14 @@ import ca.goattees.northstream.data.Channel
 import ca.goattees.northstream.data.ChannelCache
 import ca.goattees.northstream.data.ChannelPrefs
 import ca.goattees.northstream.data.DiagnosticEntry
+import ca.goattees.northstream.data.GuideChannel
 import ca.goattees.northstream.data.SettingsStore
 import ca.goattees.northstream.data.SourceInfo
 import ca.goattees.northstream.playback.BufferProfile
 import ca.goattees.northstream.playback.PlaybackEngine
 import ca.goattees.northstream.ui.CategoryGroup
 import ca.goattees.northstream.ui.DiagnosticsScreen
+import ca.goattees.northstream.ui.GuideScreen
 import ca.goattees.northstream.ui.HomeScreen
 import ca.goattees.northstream.ui.ManageChannelsScreen
 import ca.goattees.northstream.ui.PlayerScreen
@@ -57,7 +59,7 @@ class MainActivity : ComponentActivity() {
         private const val SCREEN_HOME = "home"
     }
 
-    private enum class Screen { HOME, PLAYER, SETTINGS, DIAGNOSTICS, MANAGE }
+    private enum class Screen { GUIDE, HOME, PLAYER, SETTINGS, DIAGNOSTICS, MANAGE }
 
     private lateinit var settingsStore: SettingsStore
     private lateinit var cache: ChannelCache
@@ -65,8 +67,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var engine: PlaybackEngine
     private lateinit var playbackPrefs: SharedPreferences
 
-    private var screen by mutableStateOf(Screen.HOME)
+    private var screen by mutableStateOf(Screen.GUIDE)
     private var channels by mutableStateOf<List<Channel>>(emptyList())
+    private var guide by mutableStateOf<List<GuideChannel>>(emptyList())
+    private var guideStatus by mutableStateOf<String?>(null)
     private var sources by mutableStateOf<List<SourceInfo>>(emptyList())
     private var sourcesStatus by mutableStateOf("Sources not fetched yet")
     private var prefs by mutableStateOf<Map<Int, ChannelPrefs>>(emptyMap())
@@ -113,6 +117,28 @@ class MainActivity : ComponentActivity() {
                 val manageList = orderedChannels(channels)
 
                 when (screen) {
+                    Screen.GUIDE -> GuideScreen(
+                        channels = visibleChannels,
+                        guide = guide,
+                        displayName = { displayName(it) },
+                        isFavorite = { isFavorite(it) },
+                        guideStatus = guideStatus,
+                        onPlayChannel = { channel ->
+                            val streams = channel.streams.filter { it.url.isNotEmpty() }
+                            if (streams.isNotEmpty()) {
+                                playerTitle = displayName(channel)
+                                engine.playChannel(streams, label = displayName(channel))
+                                screen = Screen.PLAYER
+                            }
+                        },
+                        onOpenChannelList = { screen = Screen.HOME },
+                        onOpenSettings = { screen = Screen.SETTINGS },
+                        onOpenDiagnostics = {
+                            diagnostics = cache.getDiagnostics()
+                            screen = Screen.DIAGNOSTICS
+                        },
+                        onManageChannels = { screen = Screen.MANAGE }
+                    )
                     Screen.HOME -> HomeScreen(
                         channels = visibleChannels,
                         favorites = favoriteChannels,
@@ -139,7 +165,8 @@ class MainActivity : ComponentActivity() {
                             diagnostics = cache.getDiagnostics()
                             screen = Screen.DIAGNOSTICS
                         },
-                        onManageChannels = { screen = Screen.MANAGE }
+                        onManageChannels = { screen = Screen.MANAGE },
+                        onOpenGuide = { screen = Screen.GUIDE }
                     )
                     Screen.PLAYER -> PlayerScreen(
                         engine = engine,
@@ -147,7 +174,7 @@ class MainActivity : ComponentActivity() {
                         onBack = {
                             engine.stop()
                             clearPlaybackState()
-                            screen = Screen.HOME
+                            screen = Screen.GUIDE
                         }
                     )
                     Screen.SETTINGS -> SettingsScreen(
@@ -184,7 +211,7 @@ class MainActivity : ComponentActivity() {
                             diagnostics = cache.getDiagnostics()
                             screen = Screen.DIAGNOSTICS
                         },
-                        onBack = { screen = Screen.HOME }
+                        onBack = { screen = Screen.GUIDE }
                     )
                     Screen.MANAGE -> ManageChannelsScreen(
                         channels = manageList,
@@ -195,7 +222,7 @@ class MainActivity : ComponentActivity() {
                         onRename = { channel, name -> renameChannel(channel, name) },
                         onMoveUp = { moveChannel(it, -1) },
                         onMoveDown = { moveChannel(it, 1) },
-                        onBack = { screen = Screen.HOME }
+                        onBack = { screen = Screen.GUIDE }
                     )
                     Screen.DIAGNOSTICS -> DiagnosticsScreen(
                         entries = diagnostics,
@@ -203,7 +230,7 @@ class MainActivity : ComponentActivity() {
                             cache.clearDiagnostics()
                             diagnostics = emptyList()
                         },
-                        onBack = { screen = Screen.HOME }
+                        onBack = { screen = Screen.GUIDE }
                     )
                 }
             }
@@ -316,6 +343,60 @@ class MainActivity : ComponentActivity() {
                     version.value.version_name ?: "unknown"
                 else -> backendVersionText = "unavailable"
             }
+            refreshGuide()
+        }
+    }
+
+    /**
+     * TV guide (Phase 5): fetch now-60min to now+360min right after the
+     * channels load. On success the EPG cache is replaced; on failure the
+     * cached guide is shown and labelled with its age. The guide endpoint
+     * may not exist on the backend yet (404) — that is reported honestly
+     * as "Guide unavailable", never faked.
+     *
+     * Fetched in batches of 250 channels: the full 7-hour window holds
+     * ~11,500 programmes across the catalogue (measured 2026-11-30
+     * against the live guides), over the API's 10,000-programme cap —
+     * one unfiltered call would return truncated=true and drop the
+     * late-alphabet channels. Batches stay well under the cap; the
+     * cache is replaced once, only after every batch succeeds, so a
+     * failed batch never leaves a half-filled guide behind.
+     */
+    private fun refreshGuide() {
+        lifecycleScope.launch {
+            val nowSec = System.currentTimeMillis() / 1_000
+            val fromSec = nowSec - 3_600
+            val toSec = nowSec + 6 * 3_600
+            val merged = mutableListOf<GuideChannel>()
+            for (batch in channels.map { it.id }.chunked(250)) {
+                when (val result = apiClient.fetchGuide(fromSec, toSec, batch)) {
+                    is ApiResult.Ok -> merged += result.value.channels
+                    is ApiResult.HttpError -> {
+                        useCachedGuide("HTTP ${result.code}")
+                        return@launch
+                    }
+                    is ApiResult.Failure -> {
+                        useCachedGuide(result.message)
+                        return@launch
+                    }
+                }
+            }
+            cache.replaceGuide(merged)
+            guide = merged
+            guideStatus = null
+        }
+    }
+
+    /** Backend guide unreachable: fall back to the on-device EPG cache. */
+    private fun useCachedGuide(reason: String) {
+        val nowMs = System.currentTimeMillis()
+        val cached = cache.getGuide(null, nowMs - 3_600_000, nowMs + 6 * 3_600_000)
+        guide = cached
+        val guideTime = cache.getGuideTimeMs()
+        guideStatus = if (cached.isNotEmpty() && guideTime > 0) {
+            "Showing cached guide from ${formatAge(guideTime)}"
+        } else {
+            "Guide unavailable ($reason)"
         }
     }
 
