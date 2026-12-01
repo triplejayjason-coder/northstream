@@ -561,3 +561,280 @@ first import run. The parse/mapping logic was validated here by
 simulating it in Python against the real downloaded feeds — see
 PHASE-5-PROGRESS.md — but that is not a substitute for `php -l` and
 a live run.
+
+---
+
+# Migration 004 — access classification + playback method (plan §6.4, 2026-11-30)
+
+This migration is step (1) of the §6.4 hard production gate: it adds the
+labelling that lets the system tell a free channel from a premium /
+subscription / user-provided one. It is the prerequisite the owner
+approved (2026-11-30) before the TiviMate-style app rebuild and before
+any non-free source is considered. Step (2) of the gate — the
+approval-workflow verification — is section 4.6 below; the gate is NOT
+satisfied until 4.5 and 4.6 both pass.
+
+What it does: extends `sources.type` with `'premium'`, `'subscription'`,
+`'custom'`; adds `channels.access_class` (default `'free'`) and
+`streams.playback_method` (NULL by default); adds the two fields to the
+`/api/v1/channels` payload (additive only).
+
+What it does NOT do: no source, channel, or stream rows are created,
+changed, or deleted. No approval state changes. No cron lines. No EPG
+importer changes. No app changes — the installed v0.3.0 app parses API
+JSON with `ignoreUnknownKeys`, so the two new keys are ignored by it and
+no app update is needed for this migration. The `/api/v1/guide`
+contract is FROZEN and untouched.
+
+## 4.1 — Baseline counts (record BEFORE applying)
+
+Run in phpMyAdmin and write the numbers down. Section 4.5 compares
+against these, not against memory. Last verified 2026-11-30 (after
+CBC News Explore): 1,481 served channels / 1,546 approved+active streams.
+
+```sql
+SELECT (SELECT COUNT(*) FROM channels) AS channels,
+       (SELECT COUNT(*) FROM streams) AS streams,
+       (SELECT COUNT(*) FROM streams WHERE approval_status = 'approved' AND status = 'active') AS approved_active_streams,
+       (SELECT COUNT(DISTINCT channel_id) FROM streams WHERE approval_status = 'approved' AND status = 'active') AS served_channels;
+```
+
+## 4.2 — Apply migration 004
+
+In phpMyAdmin, open `xdhb2564_northstream` → Import tab → choose
+`backend/migrations/004-access-class.sql` → Go. It is idempotent
+(re-importing is safe: `ADD COLUMN IF NOT EXISTS`, and re-running the
+same `MODIFY COLUMN` is a no-op). Apply after 003; order relative to
+005 does not matter (different tables/columns).
+
+Verify afterwards that the columns exist with the right definitions:
+
+```sql
+SHOW COLUMNS FROM channels LIKE 'access_class';
+-- expect: ENUM('free','premium','subscription','custom'), NOT NULL, Default 'free'
+SHOW COLUMNS FROM streams LIKE 'playback_method';
+-- expect: VARCHAR(32), NULL, Default NULL
+SELECT COLUMN_TYPE FROM INFORMATION_SCHEMA.COLUMNS
+WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'sources' AND COLUMN_NAME = 'type';
+-- expect: enum('iptv-org','m3u','fast','manual','premium','subscription','custom')
+```
+
+## 4.3 — Copy the files
+
+```text
+backend/src/Api.php
+                  →  /home/xdhb2564/northstream-src/Api.php
+backend/admin/sources.php
+                  →  /home/xdhb2564/northstream-admin/sources.php
+backend/migrations/004-access-class.sql
+                  → applied via phpMyAdmin (4.2), not copied to the host
+```
+
+Do NOT copy `schema.sql` — it is the Phase 2 base and is not updated
+by migrations (same as 003 and 005). No other files change.
+
+## 4.4 — Syntax check on the host (extends step g)
+
+This VM has no PHP binary, so syntax was NOT verified here. On the host,
+run `php -l` on both deployed files before testing anything:
+
+```sh
+/usr/local/bin/php -l /home/xdhb2564/northstream-src/Api.php
+/usr/local/bin/php -l /home/xdhb2564/northstream-admin/sources.php
+```
+
+Fix any parse error before testing further.
+
+## 4.5 — Verification queries (run in phpMyAdmin AFTER applying)
+
+Copy-paste; every count that must be 0 is marked. Run these before
+running the gate test in 4.6.
+
+```sql
+-- 1. Every existing channel is 'free' (must be the only value;
+--    the count must equal the baseline channel count from 4.1)
+SELECT access_class, COUNT(*) AS channels FROM channels GROUP BY access_class;
+
+-- 2. No stream states a playback method yet (must be 0)
+SELECT COUNT(*) AS streams_with_playback_method FROM streams WHERE playback_method IS NOT NULL;
+
+-- 3. No premium/subscription/custom source exists (must be 0)
+SELECT COUNT(*) AS non_free_sources FROM sources WHERE type IN ('premium','subscription','custom');
+
+-- 4. Catalogue counts unchanged vs the 4.1 baseline (compare numbers,
+--    do not trust memory)
+SELECT (SELECT COUNT(*) FROM channels) AS channels,
+       (SELECT COUNT(*) FROM streams) AS streams,
+       (SELECT COUNT(*) FROM streams WHERE approval_status = 'approved' AND status = 'active') AS approved_active_streams,
+       (SELECT COUNT(DISTINCT channel_id) FROM streams WHERE approval_status = 'approved' AND status = 'active') AS served_channels;
+
+-- 5. §3.5 re-check — NSFW channels stored (must be 0)
+SELECT COUNT(*) AS nsfw_channels_stored FROM channels WHERE is_nsfw = 1;
+
+-- 6. §3.5 re-check — blocklisted channels stored (must be 0)
+SELECT COUNT(*) AS blocklisted_channels_stored
+FROM channels c JOIN blocklist b ON b.channel_id = c.iptv_org_id;
+
+-- 7. §3.5 re-check — blocklisted channels still active (must be 0)
+SELECT COUNT(*) AS blocklisted_active
+FROM channels c JOIN blocklist b ON b.channel_id = c.iptv_org_id
+WHERE c.status = 'active';
+
+-- 8. Approved+active streams WITHOUT an approved stream_approvals row
+--    (must be 0). This is the true "servable without approval" check
+--    now that the free catalogue is approved: the raw approved+active
+--    count (query 4) must equal the approved count and nothing more.
+--    If this is NOT 0, STOP: a stream is approved without a documented
+--    basis. That predates migration 004 — investigate it, do not
+--    paper over it, and do not call the gate verified.
+SELECT COUNT(*) AS approved_active_without_approval_row FROM streams s
+WHERE s.approval_status = 'approved' AND s.status = 'active'
+AND NOT EXISTS (
+  SELECT 1 FROM stream_approvals sa
+  WHERE sa.stream_id = s.id AND sa.decision = 'approved'
+);
+```
+
+## 4.6 — Approval-workflow verification (hard gate, step 2)
+
+This is the second half of the §6.4 hard gate. It proves the approval
+boundary still holds after the migration: a subscription-classed stream
+is unservable without approval, and the classification is a label, not
+a bypass or a block. Do all of it; the gate is verified only when every
+check passes.
+
+### 4.6a — Gate test (one-time script, rolled back, nothing left behind)
+
+Run this once via cPanel Terminal / CLI PHP on the host, then delete
+the script file. It inserts a clearly-marked test channel
+(`__GATE-TEST-004__`, `access_class='subscription'`) and one test
+stream inside ONE transaction that is always rolled back (finally
+block), so no production rows remain whatever the outcome. The test
+URL is `example.invalid` — a reserved, non-resolvable domain; it is
+never fetched. Write the file with a QUOTED heredoc (`<<'PHP'`) so
+the `$` variables are not expanded by the shell.
+
+```php
+<?php
+// /tmp/ns-gate-test-004.php — DELETE AFTER RUNNING. Never commit.
+$config = require '/home/xdhb2564/northstream-config/config.php';
+$pdo = new PDO(
+    'mysql:host=' . ($config['db_host'] ?? $config['host']) . ';dbname='
+        . ($config['db_name'] ?? $config['database']) . ';charset=utf8mb4',
+    $config['db_user'] ?? $config['username'],
+    $config['db_pass'] ?? $config['password'],
+    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
+);
+$served = static function (PDO $pdo, int $cid): int {
+    // The API's exact serving predicate (Api::channels).
+    $check = $pdo->prepare(
+        'SELECT COUNT(*) FROM streams s JOIN channels c ON c.id = s.channel_id'
+        . " WHERE s.approval_status = 'approved' AND s.status = 'active'"
+        . ' AND c.status = \'active\' AND c.id = ?'
+    );
+    $check->execute([$cid]);
+    return (int) $check->fetchColumn();
+};
+$pdo->beginTransaction();
+try {
+    $pdo->exec(
+        "INSERT INTO channels (name, access_class, status)"
+        . " VALUES ('__GATE-TEST-004__', 'subscription', 'active')"
+    );
+    $cid = (int) $pdo->lastInsertId();
+    $ins = $pdo->prepare(
+        'INSERT INTO streams (channel_id, url, approval_status, status)'
+        . " VALUES (?, 'https://example.invalid/gate-test-004.m3u8', 'unapproved', 'disabled')"
+    );
+    $ins->execute([$cid]);
+    $sid = (int) $pdo->lastInsertId();
+    // 1. Unapproved + disabled: unservable.
+    $t1 = $served($pdo, $cid) === 0;
+    // 2. Flipped active but STILL unapproved: still unservable
+    //    (status alone never serves a stream).
+    $pdo->exec("UPDATE streams SET status = 'active' WHERE id = {$sid}");
+    $t2 = $served($pdo, $cid) === 0;
+    // 3. Approved with a documented basis: served (the approval is
+    //    the gate; the 'subscription' label neither serves nor blocks).
+    $pdo->exec(
+        "INSERT INTO stream_approvals (stream_id, decision, basis, decided_by, decided_at)"
+        . " VALUES ({$sid}, 'approved', '__GATE-TEST-004__ — test row, rolled back', 'gate-test', NOW())"
+    );
+    $pdo->exec("UPDATE streams SET approval_status = 'approved' WHERE id = {$sid}");
+    $t3 = $served($pdo, $cid) === 1;
+    echo ($t1 && $t2 && $t3)
+        ? "GATE-TEST PASS: subscription-classed stream is unservable without approval, servable with it\n"
+        : "GATE-TEST FAIL: t1=" . (int) $t1 . " t2=" . (int) $t2 . " t3=" . (int) $t3 . "\n";
+} finally {
+    $pdo->rollBack();
+}
+$left = (int) $pdo->query(
+    "SELECT COUNT(*) FROM channels WHERE name = '__GATE-TEST-004__'"
+)->fetchColumn();
+echo $left === 0
+    ? "CLEANUP PASS: no test rows remain\n"
+    : "CLEANUP FAIL: {$left} test rows remain — remove them by hand before proceeding\n";
+```
+
+Run: `/usr/local/bin/php /tmp/ns-gate-test-004.php`, then
+`rm /tmp/ns-gate-test-004.php`. Expected output: `GATE-TEST PASS`
+followed by `CLEANUP PASS`. Any other output means the gate is NOT
+verified — stop and investigate before proceeding.
+
+### 4.6b — API checks
+
+- `GET /api/v1/channels` with no token → 401 JSON.
+- `GET /api/v1/channels?token=<api_token>` → 200. Count the channels
+  and streams in the response: they must equal the 4.1 baseline
+  (1,481 channels / 1,546 streams on 2026-11-30 data). Every channel
+  object carries `"access_class": "free"`; every stream object carries
+  `"playback_method": null`. No other key was renamed or removed.
+- `GET /api/v1/sources?token=<api_token>` → 200, the same 5 sources
+  as before (iptv-org, pluto-tv-ca, plex-ca, samsungtvplus-ca,
+  xumo-play). No new source rows.
+- The installed v0.3.0 app needs no update for this migration (it
+  ignores the two new keys). Confirm on the TV at the next test that
+  the app still loads the catalogue; the API shape check above is the
+  evidence, the TV test is the confirmation.
+
+When 4.5 and 4.6 both pass, hard-gate step (2) is verified for
+migration 004. Record the date and the baseline numbers in the plan
+(§6.4). The gate still bars any non-free source until its own
+authorization basis is documented and verified under §6.1–6.3 — this
+migration does not admit anything.
+
+## 4.7 — Rollback (if the migration fails)
+
+Only roll back if NO rows use the new values — verify first:
+
+```sql
+SELECT COUNT(*) FROM sources WHERE type IN ('premium','subscription','custom'); -- must be 0
+SELECT COUNT(*) FROM channels WHERE access_class <> 'free'; -- must be 0
+SELECT COUNT(*) FROM streams WHERE playback_method IS NOT NULL; -- must be 0
+```
+
+Then reverse the ALTERs (phpMyAdmin SQL tab):
+
+```sql
+ALTER TABLE `streams` DROP COLUMN `playback_method`;
+ALTER TABLE `channels` DROP COLUMN `access_class`;
+ALTER TABLE `sources` MODIFY COLUMN `type` ENUM('iptv-org','m3u','fast','manual') NOT NULL DEFAULT 'manual';
+```
+
+And revert the two PHP files from git (the commit before the
+migration 004 commit — check `git log` if later commits exist) and
+re-copy them to the host:
+
+```sh
+git show HEAD~1:backend/src/Api.php > /tmp/Api.php
+git show HEAD~1:backend/admin/sources.php > /tmp/sources.php
+# copy /tmp/Api.php → /home/xdhb2564/northstream-src/Api.php
+# copy /tmp/sources.php → /home/xdhb2564/northstream-admin/sources.php
+/usr/local/bin/php -l /home/xdhb2564/northstream-src/Api.php
+/usr/local/bin/php -l /home/xdhb2564/northstream-admin/sources.php
+```
+
+Then re-run the 4.5 queries: the columns must be gone and the counts
+unchanged. A rollback is a repo + host change, not a data loss event:
+no rows are deleted by the reverse ALTERs (the DROP COLUMNs remove
+only the new, empty/defaulted columns).

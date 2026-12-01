@@ -36,7 +36,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $attribution = trim((string) ($_POST['attribution'] ?? ''));
             if ($name === '') {
                 $error = 'A source needs a name.';
-            } elseif (!in_array($type, ['iptv-org', 'm3u', 'fast', 'manual'], true)) {
+            } elseif (!in_array($type, ['iptv-org', 'm3u', 'fast', 'manual', 'premium', 'subscription', 'custom'], true)) {
                 $error = 'Invalid source type.';
             } elseif ($url !== '' && filter_var($url, FILTER_VALIDATE_URL) === false) {
                 $error = 'URL is not valid.';
@@ -187,6 +187,9 @@ blanket-approved.</p>
         <option value="m3u">m3u</option>
         <option value="fast">fast</option>
         <option value="manual" selected>manual</option>
+        <option value="premium">premium</option>
+        <option value="subscription">subscription</option>
+        <option value="custom">custom</option>
     </select></label></p>
     <p><label>URL<br><input type="text" name="url" maxlength="1024"></label></p>
     <p><label>Attribution<br><input type="text" name="attribution" maxlength="1000"></label></p>

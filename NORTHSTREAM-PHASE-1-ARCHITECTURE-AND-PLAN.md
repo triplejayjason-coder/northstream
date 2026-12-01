@@ -185,6 +185,55 @@ All tables InnoDB, `utf8mb4`. Keys shown are the important ones; full indexes ar
 7. **Duplicate detection.** Flag same stream URL, same channel ID, and normalised-name matches into the `duplicates` queue for admin merge/ignore. Never auto-merge across different networks.
 8. **No mock data.** The catalogue starts empty and is populated only by real imports from approved sources. No decorative entries, no placeholder channels.
 
+### 6.4 Premium channel support — architectural readiness (planning only, owner requirement 2026-11-29)
+
+**Scope:** the architecture must be CAPABLE of carrying premium television channels alongside the free FAST catalogue. This is a planning requirement only. It is NOT authorization to source, scrape, redistribute or activate any premium stream. No premium stream is sourced, imported or activated under this section.
+
+**Access classifications (metadata, not hardcoded limits):** free / FAST, premium, subscription-authorized, user-provided/custom. Classification lives on the channel as metadata (`channels.access_class`), derived from the source type at import and overridable by the admin. It is a filter and reporting field, never a bypass of the approval boundary.
+
+**What already fits (verified 2026-11-29 against `schema.sql`, `Api.php` and the app models):** network/name (`channels.name`, `network`); country (`channels.country`, plus `feeds.broadcast_area` / `timezones` for regional variants); category/genre (`channels.categories` JSON); source/provider (`streams.source_id` → `sources`); authorization status (`streams.approval_status` + `stream_approvals`, `sources.approval_status` + `source_approvals`); provenance (`sources.url`, `sources.attribution`, `SOURCES.md`); EPG mapping (`epg_sources` + `epg_mappings`); logo (`logos`); availability/status (`channels.status`, `streams.status`, `health_score`, `last_checked`, `health_checks`).
+
+**Gaps (status after migration 004, 2026-11-30 — code-complete, pending deploy + verification):**
+1. CLOSED by migration 004: `channels.access_class` now states the classification explicitly, and the API carries it on the channel payload.
+2. EXTENDED by migration 004: `sources.type` is now `('iptv-org','m3u','fast','manual','premium','subscription','custom')` in the database AND in the admin whitelist (`backend/admin/sources.php`). It remains a hardcoded ENUM by design — the longer-term alternative (VARCHAR + lookup) is still not chosen.
+3. CLOSED by migration 004: `streams.playback_method` (VARCHAR(32), NULL) carries the playback method; the vocabulary (`'hls-direct'`, `'dash'`, `'official-app'`, `'authenticated'`) is documented, not enforced, and the API carries it on the stream payload.
+4. The public API cannot do per-user entitlement. The token is public knowledge by design (§14) and the API serves the same approved catalogue to every client. Any subscription-authorized integration that must check a specific user's entitlement needs a separate authenticated path (per-user accounts/auth), which does not exist and is not designed here. This is the one structural boundary, not a column.
+5. The player has no DRM session handling and no official-app handoff. Media3 supports DRM, but no DRM config exists in the app. Official-app deep-linking is not in the stream model.
+
+**Authorization and access controls (unchanged):** the approval boundary already governs premium exactly as it governs free: an imported premium stream starts unapproved + disabled and is invisible to the app until a documented basis exists in `stream_approvals` (or the source carries the basis in `source_approvals`). A stream URL existing in the database never activates it. No change needed to the control; the classification only labels what the control gates.
+
+**Prohibited, permanently:** DRM circumvention, credential harvesting, paywall bypass, geo-restriction circumvention, unauthorized redistribution, scraping of protected streams. A premium integration is legitimate only through an authorized subscription provider, an official app or supported playback integration, authenticated access where permitted, a licensed distribution partner, or a user-owned/user-authorized custom source — each individually evaluated and approved under §6.1–6.3 before it ships.
+
+**Changes (migration 004 — implemented 2026-11-30, code-complete, pending deploy + verification; see `backend/migrations/004-access-class.sql` and `backend/DEPLOY.md`, Migration 004 section):**
+- `sources.type`: extended the ENUM with `'premium'`, `'subscription'`, `'custom'` (minimal change; the longer-term alternative is replacing the ENUM with a VARCHAR + lookup, noted but not chosen).
+- `channels.access_class`: ENUM(`'free'`,`'premium'`,`'subscription'`,`'custom'`) NOT NULL DEFAULT `'free'`.
+- `streams.playback_method`: VARCHAR(32) NULL (values e.g. `'hls-direct'`, `'dash'`, `'official-app'`, `'authenticated'`).
+- API: `access_class` on the channel payload and `playback_method` on the stream payload (additive; the app's lenient JSON parsing ignores unknown keys, so the installed v0.3.0 app keeps working unchanged).
+- Admin: type whitelist in `backend/admin/sources.php` extended (validation + add-form select). An access-class display/filter on the channels page is still deferred until the first non-free source lands.
+- App (only when the first non-free source lands): add `access_class` to the Channel/StreamInfo models and a classification filter; no UI before then, no placeholders.
+
+**Milestone and debt:** migration 004 was built 2026-11-30 as the approved prerequisite for the TiviMate-style rebuild (owner direction 2026-11-30) — pulled forward from its deferred home (Phase 4) because the rebuild's user-provided playlist support needs the labelling first. Deploy + approval-workflow verification are pending (backend/DEPLOY.md, Migration 004 section); the admin channels-page display/filter and the app model fields remain deferred until the first non-free source lands. No architectural debt: the approval boundary already gates everything, the API change is additive, and no UI is added to the current build.
+
+**Hard production gate (owner decision 2026-11-29):** no premium, subscription-only, or otherwise non-free source records may be ingested, registered, staged for production, or admitted until (1) migration 004 (access-classification + playback-method) is completed AND (2) the authorization/approval workflow has been fully verified. This is a sequencing and enforcement rule, not a roadmap change. Do not modify, bypass, weaken, or reinterpret the existing approval model. A reachable, playable, or technically accessible URL is not evidence of authorization. Migration 004 and approval verification remain prerequisites for any future consideration of non-free sources. Status 2026-11-30: migration 004 is code-complete (`backend/migrations/004-access-class.sql`); deploy + verification pending. The gate itself is unchanged.
+
+### 6.5 Discovery research pipeline — research-only (owner directive 2026-11-29)
+
+Discovery research (Amazon, North American FAST ecosystems, Canadian/US broadcasters) is a
+research-only pipeline, not a source-import pipeline. Findings are preserved as discovery metadata
+only, in the research workspace (`DISCOVERY-TRACKING.md`), and never enter production. Every
+discovered channel is NOT AUTHORIZED until documented distribution permission is obtained from the
+rights holder and independently verified. Research is not authorization; a publicly accessible stream
+is not a redistribution licence; platform carriage is not permission. Production eligibility remains
+subject to the existing approval model (§6) and, for any non-free source, the §6.4 hard gate.
+Licensing outreach shortlist (priority order): CPAC, CHCH, CHEK, AMI, CBC regional/FAST, Corus,
+Bell Media, Blue Ant, Stingray, Uvagut/APTN, US local-news rights holders (Zeam/NewsON, Local Now,
+Fox/CBS/NBC/ABC locals, Scripps). Tracking fields per candidate: rights holder, market, channel/feed
+identity, official viewing platform, licensing contact, authorization status, evidence, overlap,
+confidence, follow-up status. Workflow states: discovered → contact identified → outreach sent →
+in discussion → authorization documented → verified → eligible for production consideration (via the
+§6 approval workflow only). No production changes, migrations, deployments or milestone changes
+arise from this pipeline.
+
 ## 7. Licensing
 
 - **NorthStream's original application and project code is proprietary to the project owner.** Copyright is held by the owner; no open-source licence is applied to NorthStream's own code. A `LICENSE` (proprietary, all rights reserved) file sits at the project root, with a `NOTICE` file recording third-party components.

@@ -100,10 +100,11 @@ final class Api
     {
         $stmt = $pdo->prepare(
             'SELECT c.id, c.iptv_org_id, c.name, c.network, c.country,'
-            . ' c.categories, c.languages, c.website,'
+            . ' c.categories, c.languages, c.website, c.access_class,'
             . ' s.id AS stream_id, s.title AS stream_title, s.url AS stream_url,'
             . ' s.quality AS stream_quality, s.referrer AS stream_referrer,'
             . ' s.user_agent AS stream_user_agent,'
+            . ' s.playback_method AS stream_playback_method,'
             . ' s.source_id AS stream_source_id, src.name AS stream_source_name'
             . ' FROM channels c'
             . ' JOIN streams s ON s.channel_id = c.id'
@@ -140,6 +141,10 @@ final class Api
                     'categories'  => self::decodeJson((string) ($row['categories'] ?? '')),
                     'languages'   => self::decodeJson((string) ($row['languages'] ?? '')),
                     'website'     => $row['website'],
+                    // Additive (migration 004, plan §6.4): access class
+                    // ('free' for every existing row). Old app versions
+                    // ignore unknown keys.
+                    'access_class' => $row['access_class'],
                     // Additive (Phase 5): first in_use logo URL, or null.
                     // Old app versions ignore unknown keys.
                     'logo'        => $logos[$cid] ?? null,
@@ -155,6 +160,11 @@ final class Api
                 'user_agent' => $row['stream_user_agent'],
                 'source_id'  => $row['stream_source_id'] !== null ? (int) $row['stream_source_id'] : null,
                 'source_name' => $row['stream_source_name'],
+                // Additive (migration 004, plan §6.4): playback method
+                // ('hls-direct' / 'dash' / 'official-app' /
+                // 'authenticated'; null = not stated). Old app versions
+                // ignore unknown keys.
+                'playback_method' => $row['stream_playback_method'],
             ];
         }
 
