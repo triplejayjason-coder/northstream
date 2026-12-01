@@ -119,3 +119,42 @@
 
 ### Not verified — only the owner on the Hisense 55E6SF can prove these
 No on-TV test was possible. Unproven on a real device: Left/Right opening the drawers at the grid edges and Back/toward-screen closing them; the smaller grid still reading well at 10 feet; long-press OK actually opening the options dialog on the Fire TV remote (hold detection is key-event based, untested on hardware); the rename field bringing up the on-screen keyboard from inside the dialog; the v4→v5 SQLite migration running cleanly on an existing install with real playlists; the right drawer fitting all 13 Settings sections without scrolling on the TV's actual output resolution (fits by calculation at 4K UI density — arithmetic, not a device check).
+
+## v0.4.2 — screen saver + controls auto-hide (owner reports, 2026-12-01)
+
+**Base:** v0.4.1, versionCode 9, HEAD `1b4e090`. **Target: v0.4.2 (versionCode 10).**
+
+### Bug 1 — ambient screen saver kicks in while watching
+Owner (2026-12-01): "I noticed that when watching something the amdrient screen saver turns on." Confirmed root cause: there was NO keep-screen-on handling anywhere in the app — grep for `KEEP_SCREEN_ON` / `keepScreenOn` / `WakeLock` / `FLAG_KEEP` across all `.kt` files returned nothing. The app never held the screen on during playback.
+
+**Fix — exactly one mechanism, in `PlaybackEngine.kt`:** `keepScreenOn = true` on the player SurfaceView, driven by the engine's real playing state (`Player.Listener.onIsPlayingChanged`). `keepScreenOn` on the view sets `FLAG_KEEP_SCREEN_ON` on the window while the view is visible; no WakeLock, no second mechanism anywhere.
+- Set: `onIsPlayingChanged(isPlaying)` → `surfaceView?.keepScreenOn = isPlaying`; `attachSurface` picks up the current state immediately (`player?.isPlaying == true`) so a surface attached mid-playback (e.g. after an onStop/onStart restore) holds the screen at once.
+- Released: pause (listener fires false), stop (`stop()` clears explicitly), playback error / fallback exhaustion (player goes IDLE → listener fires false), `releasePlayer()` (called from Activity.onStop — listener is removed first, so cleared explicitly), `detachSurface()`, and automatically when the app backgrounds (view no longer visible). Buffering still counts as playing (ExoPlayer `isPlaying` is true while buffering), so a stalled stream does not let the saver in.
+- MultiView probe panes: covered by the same single place — each probe engine owns its own surface, so the screen stays on while ANY pane is playing and releases when the last one stops; MainActivity.onStop stops the probe engines and releases the main player.
+
+### Bug 2 — buttons and options never go away during playback
+Owner (2026-12-01, same area): while a video is playing, the buttons and options stay on the screen. **Fix — standard player behaviour, in `PlayerScreen.kt` only:** the controls overlay (title row + status line + Play/Options/Stop buttons) auto-hides after 5 s (`CONTROLS_AUTO_HIDE_MS = 5_000L`) of no remote input while playing, and returns on any D-pad press.
+- Timer: a `LaunchedEffect` on (isPlaying, menuOpen, controlsVisible, interactionTick) delays 5 s then hides; any key press bumps `interactionTick`, restarting the timer from the last input. Paused, or with the options menu open, the controls stay visible.
+- Return: `Modifier.onPreviewKeyEvent` on the root Box (preview phase, so it runs before the focused button sees the key). While hidden, the first press only brings the controls back and is consumed — it cannot also activate the button that still holds focus underneath. Back while hidden only reveals the controls (BackHandler); Back while visible keeps its existing behaviour (close menu, else stop and exit).
+- Focus: when the controls come back, focus is put on Play/Pause (`playPauseFocus`) so the next D-pad press always has somewhere to go — the focused button leaves the composition while the overlay is hidden. The paused play-button image is separate and still shows whenever playback is paused.
+- Independence of the two fixes: the auto-hide never touches the SurfaceView or its `keepScreenOn` flag (that lives in PlaybackEngine). The screen stays awake while playing even with the controls hidden, and hiding/showing the overlay cannot clear or reset the screen hold. Verified in source: `keepScreenOn` assignments exist only in PlaybackEngine; PlayerScreen mentions it only in comments.
+- MultiView probe panes left unchanged: their Prev/Next/Audio buttons do not auto-hide (experimental probe, out of scope of the reported issue).
+
+### Untouched as required
+No changes to playback, guide, menus, settings, or any UI besides the player overlay hide/show. No new settings, no new screens. No TiviMate code/assets, no AI images, no new service names. No `res/` changes (launcher icon untouched). Only 3 files changed: `PlaybackEngine.kt`, `PlayerScreen.kt`, `build.gradle.kts` (version bump) + `backend/public/version.json`.
+
+### Work log (v0.4.2)
+| Date (CST) | Who | What |
+|---|---|---|
+| 2026-12-01 ~07:26 | Builder | v0.4.2 built + verified + committed (see Build evidence). First build (screen-awake fix only) succeeded 2m 51s, then superseded in-tree by the controls auto-hide before any copy/commit — the final APK below is the only v0.4.2 build. Final build clean in 2m 22s. |
+
+### Build evidence (v0.4.2, for the release step)
+- APK (build output, gitignored): `~/workspace/northstream/app/app/build/outputs/apk/release/app-release.apk`
+- Release copy (gitignored): `~/workspace/northstream/NorthStream-v0.4.2.apk` — 11,271,846 bytes, SHA-256 `1c0f27f1719f25f6e87518e403cc3bf530d3c8531cc0adfa636a1df4865d2dab` (re-verified after copy)
+- Signer cert SHA-256: `1E:95:5A:14:88:A7:49:75:56:93:85:D8:1B:05:6F:9A:26:8B:B4:04:96:FF:61:3A:0F:15:4B:73:21:96:61:EA` — matches the release key (`apksigner verify` exit 0; only the standard Gradle META-INF `.version` warnings)
+- versionCode 10, versionName 0.4.2, package `ca.goattees.northstream`, label "North Streams" (aapt2)
+- Must-not-regress confirmed in source: HLS mime-type fix present (PlaybackEngine.kt:714 `setMimeType(APPLICATION_M3U8)`), stream fallback present (:384 "trying stream N of M"), BufferProfiles exact per §8.1 (Balanced 30k/50k/2.5k/5k, Stability 60k/120k/5k/10k, Low Latency 10k/15k/1k/2k)
+- `backend/public/version.json` in the repo now carries the real sha256 `1c0f27f1719f25f6e87518e403cc3bf530d3c8531cc0adfa636a1df4865d2dab` — the hosted copy must be byte-identical to this file.
+
+### Not verified — only the owner on the Hisense 55E6SF can prove these
+No on-TV test was possible. Unproven on a real device: the ambient screen saver staying off during a long watch (the fix is the standard mechanism and the code paths are all wired, but only a real long watch on the Hisense 55E6SF proves it); the controls actually hiding after 5 s of no input and returning on the first D-pad press (including that the first press while hidden does not also pause/activate); focus landing on Play/Pause when the controls return; Back revealing the controls instead of exiting on the first press; the screen hold releasing when the app backgrounds (no saver suppression while NorthStream sits in the background).

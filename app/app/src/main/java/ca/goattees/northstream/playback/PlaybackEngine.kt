@@ -240,6 +240,21 @@ class PlaybackEngine(
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             updateState { it.copy(isPlaying = isPlaying) }
+            // Ambient screen saver (v0.4.2): hold the screen on ONLY
+            // while video is actually playing. The Fire TV ambient
+            // screen saver kicked in mid-playback because nothing ever
+            // held the screen on. keepScreenOn on the SurfaceView sets
+            // FLAG_KEEP_SCREEN_ON on the window while the view is
+            // visible; it releases automatically when the app
+            // backgrounds, and every release path below clears it
+            // explicitly too. One mechanism, one place: this covers the
+            // single-stream player AND both MultiView probe panes,
+            // because each engine owns its own surface — the screen
+            // stays on while ANY pane is playing and releases when the
+            // last one stops. Buffering still counts as playing
+            // (ExoPlayer's isPlaying is true while buffering), so a
+            // stalled stream does not let the saver in either.
+            surfaceView?.keepScreenOn = isPlaying
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -271,10 +286,16 @@ class PlaybackEngine(
 
     fun attachSurface(view: SurfaceView) {
         surfaceView = view
+        // Ambient screen saver (v0.4.2): the SurfaceView holds the screen
+        // on while video is actually playing (see onIsPlayingChanged).
+        // A surface attached mid-playback (e.g. after an onStop/onStart
+        // restore) must pick up the current state immediately.
+        view.keepScreenOn = player?.isPlaying == true
         player?.setVideoSurfaceView(view)
     }
 
     fun detachSurface() {
+        surfaceView?.keepScreenOn = false
         player?.setVideoSurfaceView(null)
         surfaceView = null
     }
@@ -537,6 +558,10 @@ class PlaybackEngine(
         retryPolicy.retriesAllowed = false
         stopWatchdog()
         player?.stop()
+        // onIsPlayingChanged fires false on stop, but clear explicitly:
+        // stop() is a documented release point and must never leave the
+        // screen held on after playback ends.
+        surfaceView?.keepScreenOn = false
         streamCandidates = emptyList()
         candidateIndex = 0
         currentLabel = null
@@ -573,6 +598,10 @@ class PlaybackEngine(
     fun releasePlayer() {
         stopWatchdog()
         retryPolicy.retriesAllowed = false
+        // The listener is removed below, so no onIsPlayingChanged will
+        // fire on release — clear the screen hold explicitly. The app
+        // is backgrounding here; the saver is free to run again.
+        surfaceView?.keepScreenOn = false
         player?.removeListener(playerListener)
         player?.removeAnalyticsListener(analyticsListener)
         player?.release()

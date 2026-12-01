@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -28,6 +29,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -41,6 +45,10 @@ import ca.goattees.northstream.data.AspectMode
 import ca.goattees.northstream.playback.PlaybackEngine
 import ca.goattees.northstream.playback.PlaybackUiState
 import ca.goattees.northstream.playback.TrackLists
+import kotlinx.coroutines.delay
+
+/** No remote input for this long while playing hides the controls (v0.4.2). */
+private const val CONTROLS_AUTO_HIDE_MS = 5_000L
 
 /**
  * Player screen. Video surface is a plain SurfaceView via AndroidView +
@@ -52,6 +60,13 @@ import ca.goattees.northstream.playback.TrackLists
  * playback speed — only what the stream being played actually provides
  * is offered. A stream with no audio tracks shows "No audio tracks in
  * this stream" instead of choices that do nothing.
+ *
+ * Controls auto-hide (v0.4.2): the overlay hides after a few seconds of
+ * no remote input while playing and returns on any D-pad press. It is
+ * independent of the screen-awake fix — hiding/showing the overlay
+ * never touches the SurfaceView or its keepScreenOn flag (PlaybackEngine
+ * owns that), so the screen stays awake while playing even with the
+ * controls hidden.
  */
 @Composable
 fun PlayerScreen(
@@ -65,8 +80,14 @@ fun PlayerScreen(
 ) {
     val state by engine.uiState.collectAsState()
     val backFocus = remember { FocusRequester() }
+    val playPauseFocus = remember { FocusRequester() }
     var menuOpen by remember { mutableStateOf(false) }
     var tracks by remember { mutableStateOf(TrackLists()) }
+    // Controls overlay visibility (v0.4.2 auto-hide). interactionTick is
+    // bumped on every remote press so the hide timer restarts from the
+    // last input, not from when the overlay first appeared.
+    var controlsVisible by remember { mutableStateOf(true) }
+    var interactionTick by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
     val playButtonBitmap = remember {
         runCatching {
@@ -80,14 +101,58 @@ fun PlayerScreen(
         if (menuOpen) tracks = engine.currentTracks()
     }
 
+    // Controls auto-hide (v0.4.2): while playing, with the options menu
+    // closed, the overlay hides CONTROLS_AUTO_HIDE_MS after the last
+    // remote press. Paused, or with the menu open, the controls stay
+    // visible — there is nothing to watch and the user is mid-task.
+    // This never touches the SurfaceView or keepScreenOn (PlaybackEngine
+    // owns that): the screen stays awake while playing even with the
+    // controls hidden, and hiding/showing the overlay cannot clear or
+    // reset the screen hold.
+    LaunchedEffect(state.isPlaying, menuOpen, controlsVisible, interactionTick) {
+        if (!state.isPlaying || menuOpen) {
+            controlsVisible = true
+        } else if (controlsVisible) {
+            delay(CONTROLS_AUTO_HIDE_MS)
+            controlsVisible = false
+        }
+    }
+
+    // When the controls come back, put focus on Play/Pause so the next
+    // D-pad press always has somewhere to go — the focused button
+    // leaves the composition while the overlay is hidden.
+    LaunchedEffect(controlsVisible) {
+        if (controlsVisible) playPauseFocus.requestFocus()
+    }
+
     BackHandler(onBack = {
-        if (menuOpen) menuOpen = false else onBack()
+        if (menuOpen) menuOpen = false
+        // First Back while the controls are hidden only brings them
+        // back — it must not stop playback out from under the user.
+        else if (!controlsVisible) controlsVisible = true
+        else onBack()
     })
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Goat.Background)
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                // Any remote press counts as activity and restarts the
+                // hide timer (preview phase: runs before the focused
+                // button sees the key). While the controls are hidden
+                // the first press only brings them back — consumed, so
+                // it cannot also activate the button that still holds
+                // focus underneath.
+                interactionTick++
+                if (!controlsVisible) {
+                    controlsVisible = true
+                    true
+                } else {
+                    false
+                }
+            }
     ) {
         AndroidView(
             factory = { ctx ->
@@ -97,41 +162,50 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(32.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        // The controls overlay: title, status line and buttons. Hidden
+        // while playing after a few seconds of no input (v0.4.2) — only
+        // the video stays on screen. The paused play-button image below
+        // is separate and shows whenever playback is paused.
+        if (controlsVisible) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(32.dp),
+                verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontSize = 28.sp,
-                    color = Goat.Text
-                )
-                Button(
-                    onClick = onBack,
-                    modifier = Modifier.focusRequester(backFocus)
-                ) { Text("Back", fontSize = 18.sp) }
-            }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontSize = 28.sp,
+                        color = Goat.Text
+                    )
+                    Button(
+                        onClick = onBack,
+                        modifier = Modifier.focusRequester(backFocus)
+                    ) { Text("Back", fontSize = 18.sp) }
+                }
 
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                PlaybackStatusLine(state)
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Button(onClick = {
-                        if (state.isPlaying) engine.pause() else engine.resume()
-                    }) {
-                        Text(if (state.isPlaying) "Pause" else "Play", fontSize = 18.sp)
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    PlaybackStatusLine(state)
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Button(
+                            onClick = {
+                                if (state.isPlaying) engine.pause() else engine.resume()
+                            },
+                            modifier = Modifier.focusRequester(playPauseFocus)
+                        ) {
+                            Text(if (state.isPlaying) "Pause" else "Play", fontSize = 18.sp)
+                        }
+                        Button(onClick = { menuOpen = true }) {
+                            Text("Options", fontSize = 18.sp)
+                        }
+                        Button(onClick = onBack) { Text("Stop", fontSize = 18.sp) }
                     }
-                    Button(onClick = { menuOpen = true }) {
-                        Text("Options", fontSize = 18.sp)
-                    }
-                    Button(onClick = onBack) { Text("Stop", fontSize = 18.sp) }
                 }
             }
         }
