@@ -70,8 +70,14 @@ import java.util.Locale
  *
  * D-pad: up/down moves channel focus; left/right moves programme focus
  * (and scrolls time when reaching the edge); OK on a programme plays
- * that channel. Up from the first channel reaches the Favourites
- * toggle; down past the last channel reaches the bottom buttons.
+ * that channel. One Up from anywhere in the grid reaches the persistent
+ * top menu (Channel list, Settings, Diagnostics, Manage channels);
+ * Up from the top menu reaches the Favourites toggle; Down from the
+ * top menu returns to the same channel row; Down from Favourites
+ * returns to the top menu. Down past the last channel reaches the
+ * bottom buttons, which repeat the same four actions. With an empty
+ * catalogue the top menu is the initial focus and Up/Down cycles it
+ * with the bottom buttons, so the menu is never unreachable.
  * Focus is always kept visible: the list and the time scroll follow it.
  *
  * Honest states only: "No guide data yet" when cache and API are both
@@ -140,11 +146,13 @@ fun GuideScreen(
     var focusedProgIdx by remember { mutableStateOf(0) }
     var focusZone by remember { mutableStateOf(FocusZone.GRID) }
     var bottomIdx by remember { mutableStateOf(0) }
+    var topIdx by remember { mutableStateOf(0) }
     var focusReady by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     val timeScroll = rememberScrollState()
     val favFocus = remember { FocusRequester() }
+    val topFocusers = remember { List(4) { FocusRequester() } }
     val bottomFocusers = remember { List(4) { FocusRequester() } }
     val progFocusers = remember { mutableMapOf<Pair<Int, Int>, FocusRequester>() }
     val channelFocusers = remember { mutableMapOf<Int, FocusRequester>() }
@@ -161,17 +169,32 @@ fun GuideScreen(
     val bottomLabels = listOf("Channel list", "Settings", "Diagnostics", "Manage channels")
 
     // Initial focus: the now-playing programme of the first visible channel.
+    // With an empty catalogue nothing in the grid is focusable, so the
+    // persistent top menu takes initial focus instead (topIdx 0).
     LaunchedEffect(rows, guide) {
-        if (!focusReady && rows.isNotEmpty()) {
-            focusedChannel = 0
-            focusedProgIdx = nowProgrammeIndex(rows[0])
-            focusZone = FocusZone.GRID
+        if (!focusReady) {
+            if (rows.isNotEmpty()) {
+                focusedChannel = 0
+                focusedProgIdx = nowProgrammeIndex(rows[0])
+                focusZone = FocusZone.GRID
+            } else {
+                focusZone = FocusZone.TOP
+                topIdx = 0
+            }
             focusReady = true
         }
     }
     // Keep indices in range when the list or the guide changes.
     LaunchedEffect(rows) {
-        if (rows.isEmpty()) return@LaunchedEffect
+        if (rows.isEmpty()) {
+            // Nothing in the grid is focusable: park focus on the top
+            // menu so the menu stays reachable (same as initial focus).
+            if (focusZone == FocusZone.GRID) {
+                focusZone = FocusZone.TOP
+                topIdx = 0
+            }
+            return@LaunchedEffect
+        }
         if (focusedChannel > rows.lastIndex) focusedChannel = rows.lastIndex
         val progs = windowProgrammes(rows[focusedChannel])
         if (progs.isEmpty()) {
@@ -183,12 +206,16 @@ fun GuideScreen(
 
     // Keep the focused item visible: scroll the list and the time axis,
     // then move real Compose focus to it so the focus ring shows.
-    LaunchedEffect(focusedChannel, focusedProgIdx, focusZone, bottomIdx, focusReady) {
-        if (!focusReady || rows.isEmpty()) return@LaunchedEffect
+    // TOP / FAV / BOTTOM are always composed, so they route even when
+    // the grid is empty; GRID needs rows.
+    LaunchedEffect(focusedChannel, focusedProgIdx, focusZone, bottomIdx, topIdx, focusReady) {
+        if (!focusReady) return@LaunchedEffect
         when (focusZone) {
+            FocusZone.TOP -> topFocusers[topIdx].requestFocus()
             FocusZone.FAV -> favFocus.requestFocus()
             FocusZone.BOTTOM -> bottomFocusers[bottomIdx].requestFocus()
             FocusZone.GRID -> {
+                if (rows.isEmpty()) return@LaunchedEffect
                 listState.scrollToItem(focusedChannel)
                 val progs = windowProgrammes(rows[focusedChannel])
                 if (progs.isNotEmpty()) {
@@ -222,7 +249,7 @@ fun GuideScreen(
         if (rows.isEmpty()) return
         val next = focusedChannel + delta
         when {
-            next < 0 -> focusZone = FocusZone.FAV
+            next < 0 -> focusZone = FocusZone.TOP
             next > rows.lastIndex -> {
                 focusZone = FocusZone.BOTTOM
                 bottomIdx = 0
@@ -278,8 +305,17 @@ fun GuideScreen(
                 when (event.key) {
                     Key.DirectionUp -> {
                         when (focusZone) {
-                            FocusZone.GRID -> moveChannel(-1)
-                            FocusZone.BOTTOM -> focusZone = FocusZone.GRID
+                            // One Up from anywhere in the grid reaches the
+                            // top menu; Up from the top menu reaches
+                            // Favourites. With an empty grid the menu cycles
+                            // with the bottom buttons.
+                            FocusZone.GRID -> focusZone = FocusZone.TOP
+                            FocusZone.TOP ->
+                                focusZone = if (rows.isEmpty()) FocusZone.BOTTOM
+                                else FocusZone.FAV
+                            FocusZone.BOTTOM ->
+                                focusZone = if (rows.isEmpty()) FocusZone.TOP
+                                else FocusZone.GRID
                             FocusZone.FAV -> { /* already at the top */ }
                         }
                         true
@@ -287,14 +323,21 @@ fun GuideScreen(
                     Key.DirectionDown -> {
                         when (focusZone) {
                             FocusZone.GRID -> moveChannel(1)
-                            FocusZone.FAV -> focusZone = FocusZone.GRID
-                            FocusZone.BOTTOM -> { /* already at the bottom */ }
+                            FocusZone.FAV -> focusZone = FocusZone.TOP
+                            FocusZone.TOP ->
+                                focusZone = if (rows.isEmpty()) FocusZone.BOTTOM
+                                else FocusZone.GRID
+                            FocusZone.BOTTOM ->
+                                if (rows.isEmpty()) focusZone = FocusZone.TOP
+                                // else already at the bottom
                         }
                         true
                     }
                     Key.DirectionLeft -> {
                         when (focusZone) {
                             FocusZone.GRID -> moveProgramme(-1)
+                            FocusZone.TOP ->
+                                if (topIdx > 0) topIdx--
                             FocusZone.BOTTOM ->
                                 if (bottomIdx > 0) bottomIdx--
                             FocusZone.FAV -> { /* nothing to the left */ }
@@ -304,6 +347,8 @@ fun GuideScreen(
                     Key.DirectionRight -> {
                         when (focusZone) {
                             FocusZone.GRID -> moveProgramme(1)
+                            FocusZone.TOP ->
+                                if (topIdx < bottomLabels.lastIndex) topIdx++
                             FocusZone.BOTTOM ->
                                 if (bottomIdx < bottomLabels.lastIndex) bottomIdx++
                             FocusZone.FAV -> { /* nothing to the right */ }
@@ -314,6 +359,7 @@ fun GuideScreen(
                         when (focusZone) {
                             FocusZone.GRID -> playFocusedProgramme()
                             FocusZone.FAV -> favOnly = !favOnly
+                            FocusZone.TOP -> bottomActions[topIdx]()
                             FocusZone.BOTTOM -> bottomActions[bottomIdx]()
                         }
                         true
@@ -350,6 +396,36 @@ fun GuideScreen(
                         Color(0xFFCCCCCC)
                     }
                 )
+            }
+
+            // Persistent top menu (v0.4.1): the same four actions as the
+            // bottom bar, always visible directly under the title bar so
+            // Settings is one D-pad Up from anywhere in the grid. The
+            // bottom bar is unchanged and still repeats these actions.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Goat.SurfaceMuted)
+                    .border(1.dp, Goat.Border)
+                    .padding(horizontal = 48.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                bottomLabels.forEachIndexed { idx, label ->
+                    Button(
+                        onClick = { bottomActions[idx]() },
+                        modifier = Modifier
+                            .focusRequester(topFocusers[idx])
+                            .onFocusChanged { state ->
+                                if (state.isFocused) {
+                                    topIdx = idx
+                                    focusZone = FocusZone.TOP
+                                }
+                            }
+                    ) { Text(label, fontSize = 18.sp) }
+                    if (idx < bottomLabels.lastIndex) {
+                        Spacer(modifier = Modifier.width(16.dp))
+                    }
+                }
             }
 
             // Fixed header row: Favourites toggle (left) + time slots (right).
@@ -692,7 +768,7 @@ fun GuideScreen(
     }
 }
 
-private enum class FocusZone { GRID, FAV, BOTTOM }
+private enum class FocusZone { GRID, FAV, TOP, BOTTOM }
 
 private const val DP_PER_MINUTE = 3f
 private const val WINDOW_BEFORE_MIN = 60
