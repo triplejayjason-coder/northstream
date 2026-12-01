@@ -8,7 +8,7 @@
 ## Decisions incorporated (owner, 2026-11-28)
 
 1. **Subdomain:** `northstream.goat-tees.ca`. Isolated from the GOAT-TEES website — own database, configuration, files and security boundaries.
-2. **Licensing:** NorthStream's original application and project code is **proprietary to the project owner**. All third-party libraries and dependencies retain their appropriate licence compliance.
+2. **Licensing:** NorthStream's original application and project code is **proprietary to the project owner**. All third-party libraries and dependencies retain their appropriate licence compliance. *(Reversed by the owner 2026-11-30 — open source direction; MIT licence chosen 2026-12-01 and the repo made public. See §7.)*
 3. **Content sources:** Only sources with a defensible authorization or licensing basis may be included in production playback. No scraping, no circumventing access controls, no DRM bypass, no redistribution of unauthorized streams. FAST sources must be individually evaluated and approved.
 4. **EPG:** Evaluate the actual iptv-org Node-based EPG grabber in the verified cPanel Node environment. Build a feasibility test before making it a production dependency. Preserve a modular fallback EPG architecture.
 5. **Product direction:** NorthStream is a **standalone Android TV application**, not primarily an M3U project for TiviMate. **TiviMate Premium is the feature benchmark.**
@@ -37,7 +37,7 @@
 - **EPG is the hardest gap, and the path changed.** The old prebuilt iptv-org guide URLs are reported dead since 2023. The new primary path is a feasibility test of the actual iptv-org Node grabber in the verified cPanel Node environment (§10). Third-party XMLTV files remain the modular fallback.
 - **VOD gets a real UI because there is an app.** M3U VOD is flat by design (no posters, no seasons). In the NorthStream app, VOD and series get proper sections with posters and episode structure, served from the backend catalogue.
 - **Health checking without ffmpeg is feasible and PHP-native** (HTTP status, Content-Type, `#EXTM3U` parse, variant/segment Range requests) — but it proves reachability, not playability. A stream can pass every HTTP check and still show black. That limit is stated in the product, not hidden.
-- **Proprietary code, compliant dependencies.** NorthStream's own code belongs to the owner. Third-party code and data keep their licences (§7). Nothing AGPL, GPL or CC BY-NC-SA is embedded in the app or backend without a deliberate, recorded decision.
+- **MIT-licensed code, compliant dependencies.** NorthStream's own code is under the MIT licence (see `LICENSE`). Third-party code and data keep their licences (§7). Nothing AGPL, GPL or CC BY-NC-SA is embedded in the app or backend without a deliberate, recorded decision.
 
 ## 3. Hosting — verified 2026-11-28 (cPanel read-only inspection)
 
@@ -236,7 +236,7 @@ arise from this pipeline.
 
 ## 7. Licensing
 
-- **NorthStream's original application and project code is proprietary to the project owner.** Copyright is held by the owner; no open-source licence is applied to NorthStream's own code. A `LICENSE` (proprietary, all rights reserved) file sits at the project root, with a `NOTICE` file recording third-party components.
+- **NorthStream's original application and project code is under the MIT licence** (owner decision 2026-12-01, reversing the 2026-11-28 proprietary decision). Copyright is held by the owner; the MIT `LICENSE` file sits at the project root, with a `NOTICE` file recording third-party components.
 - **Third-party libraries and dependencies retain their appropriate licence compliance.** Every dependency's licence is recorded in `LICENSES.md` (name, version, licence, link, and what it is used for). Licence checks are part of the Phase 10 audit.
 - **Permitted inputs:** iptv-org data/code (Unlicense / CC0 — public-domain dedication; reuse/redistribution/commercial use without attribution, but the underlying streams are not licensed by it); XMLTV format (free to use for any purpose); MIT-licensed libraries and reference code (freetv, Nexonic, Gazibo-TV, xTeVe/Threadfin as references).
 - **Not embedded without a deliberate, recorded decision:** AGPL-3.0 code (Dispatcharr), GPL v2 code (XMLTV Perl grabbers), CC BY-NC-SA 4.0 code (m3u-editor — non-commercial only). Study their features; do not copy their code.
@@ -609,7 +609,7 @@ PHP cURL only — no ffmpeg, no binaries. Each check is cheap and bounded; the q
 |---|---|
 | Android Studio | App development (same toolchain as GOAT Launcher v2) |
 | WHC cPanel / Terminal | Hosting management, Node selector, cron |
-| Git | Version control for NorthStream code (private repository — proprietary code) |
+| Git | Version control for NorthStream code (public GitHub repository — MIT licence) |
 | Downloader code | First-install distribution of the APK (same path as GOAT Launcher) |
 | No paid services | No recurring paid service is required by this architecture. TiviMate is a benchmark only; the owner does not need to buy it. |
 
@@ -640,7 +640,7 @@ PHP cURL only — no ffmpeg, no binaries. Each check is cheap and bounded; the q
 4. Staging: test backend changes on the subdomain itself behind the admin (no public traffic in v1), and test the app on the owner's Fire TV before any version is marked `is_current`.
 
 ### 16.5 Recovery and version control — established before the first production milestone
-- **Git repository:** NorthStream code lives in a private Git repository (proprietary code — never public). Every change is committed with a message; releases are tagged (`v1.0.0`, `v1.1.0`, …). The repository contains no secrets, no keystore, no credentials.
+- **Git repository:** NorthStream code lives in a public GitHub repository under the MIT licence. Every change is committed with a message; releases are tagged (`v1.0.0`, `v1.1.0`, …). The repository contains no secrets, no keystore, no credentials.
 - **Documented build environment:** a `BUILD-ENV.md` records the exact toolchain (JDK version, Gradle version, Android Gradle Plugin, Kotlin version, Android SDK packages, Node version for the grabber) so a build is reproducible from the repository alone. The build environment is verified by a clean-checkout build before the first production milestone.
 - **Database and backend backup:** scheduled backups (JetBackup full-account backup plus a scheduled `mysqldump` of the NorthStream database to a location outside the web root), with a documented restore procedure. A restore is **tested** before the first production milestone — an untested backup is not a backup.
 - **Versioned APK archives:** every release APK is archived with its version name/code, SHA-256, signer fingerprint, changelog and date, in a versioned directory on the host (outside the public web root, except the current release served for updates) and in the owner's local archive. The manifest history in `app_versions` matches the archive.
@@ -652,7 +652,7 @@ PHP cURL only — no ffmpeg, no binaries. Each check is cheap and bounded; the q
 
 ### Phase 2 — Foundation (backend + app playback foundation)
 - **Goal:** working backend skeleton, working app skeleton, and a channel playing on the real Fire TV.
-- **Backend deliverables:** subdomain `northstream.goat-tees.ca` created and isolated (§16); database schema (§5) created; admin login (one admin user, hashed password); dashboard shell showing real counts (zeros at first); settings page; structured logging; `SOURCES.md`, `LICENSE` (proprietary) and `LICENSES.md` files; read-only API v1 skeleton (channels endpoint, version endpoint) with the authentication model of §14; stream approval boundary implemented (imported streams default unapproved/disabled; API serves approved-only); private Git repository created; `BUILD-ENV.md` written and a clean-checkout build verified; database and backend backup procedures in place with a tested restore; release keystore created with encrypted backup in two owner-held locations and written recovery instructions (§16.5).
+- **Backend deliverables:** subdomain `northstream.goat-tees.ca` created and isolated (§16); database schema (§5) created; admin login (one admin user, hashed password); dashboard shell showing real counts (zeros at first); settings page; structured logging; `SOURCES.md`, `LICENSE` (MIT) and `LICENSES.md` files; read-only API v1 skeleton (channels endpoint, version endpoint) with the authentication model of §14; stream approval boundary implemented (imported streams default unapproved/disabled; API serves approved-only); public GitHub repository created; `BUILD-ENV.md` written and a clean-checkout build verified; database and backend backup procedures in place with a tested restore; release keystore created with encrypted backup in two owner-held locations and written recovery instructions (§16.5).
 - **App deliverables:** project created (Kotlin, Compose for TV, Media3, targetSdk 34); home screen skeleton; ExoPlayer playback of a hardcoded test stream; API client fetching the channel list from the backend; on-device cache (Room); player built with the Anti-Freeze / Playback Stability Engine (§8.1) from the start — buffer profiles with Balanced default, stall detection, recovery ladder, backoff retry, network-change recovery, diagnostics log; launcher lifecycle handling (§8.4) — singleTask, state saved on pause and restored on resume, no stock-launcher assumptions, no CATEGORY_HOME filter.
 - **EPG feasibility test:** run the §10 grabber test in the cPanel Node environment and record pass/fail. (This test runs in Phase 2; its result decides the production EPG path. It does not block the playback foundation.)
 - **Exit test:** the app installs on the reference device (Hisense 55E6SF Fire TV, §8.2), launches from the custom launcher (GOAT Launcher v2) and returns to it via Home, fetches the (initially empty/small) channel list from the backend API, and plays a test channel end-to-end. App launch, D-pad navigation and channel switching are measured on the device and recorded. No channel data is faked. The EPG test result is recorded either way. Recovery and version control (§16.5) are in place before the milestone counts.
