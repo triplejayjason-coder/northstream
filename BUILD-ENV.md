@@ -24,7 +24,7 @@ export GRADLE_USER_HOME=~/workspace/fire-tv-launcher/gradle-home
 ./gradlew assembleRelease --offline --no-daemon --console=plain
 ```
 
-Notes: `--offline` (Java HTTPS stalls through the sandbox egress proxy, so every dependency must come from the local closure); `--no-daemon` (the Gradle daemon's IPC fails in this VM); `GRADLE_OPTS` must match `gradle.properties` `org.gradle.jvmargs` exactly or the launcher forks a single-use daemon anyway. The Gradle 8.9 distribution itself was seeded into the wrapper cache with curl.
+Notes: `--offline` (Java HTTPS stalls through the sandbox egress proxy, so every dependency must come from the local closure); `--no-daemon` (the Gradle daemon's IPC fails in this VM); `GRADLE_OPTS` must match `gradle.properties` `org.gradle.jvmargs` exactly or the launcher forks a single-use daemon anyway. The Gradle 8.9 distribution itself was seeded into the wrapper cache with curl. **From-scratch builds (clean checkout, everything compiling at once) OOM in D8 dex merging at the default worker count — even at -Xmx2048m, because the D8 worker heap is independent of GRADLE_OPTS. Add `--max-workers=1` for a clean build (proven 2026-12-01 for the v0.8.0 public-only build: BUILD SUCCESSFUL in 2m 27s). Incremental release builds from the working tree do not need it.**
 
 Release signing uses the NorthStream release keystore
 (`northstream-release.keystore`, 0600, in this directory — never committed,
