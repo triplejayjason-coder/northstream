@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">NorthStream</string>
-    <string name="home_title">NorthStream</string>
+    <string name="app_name">North Streams</string>
+    <string name="home_title">North Streams</string>
     <string name="home_subtitle">Live TV — catalogue empty until the backend serves approved channels</string>
     <string name="no_channels">No channels yet — the catalogue is empty</string>
     <string name="backend_unavailable">Backend unavailable</string>

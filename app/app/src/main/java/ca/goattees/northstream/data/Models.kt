@@ -16,7 +16,9 @@ data class StreamInfo(
     val referrer: String? = null,
     val user_agent: String? = null,
     val source_id: Int? = null,
-    val source_name: String? = null
+    val source_name: String? = null,
+    /** Playback method (migration 004, additive; null today). */
+    val playback_method: String? = null
 )
 
 /**
@@ -37,8 +39,25 @@ data class Channel(
     val languages: List<String>? = null,
     val website: String? = null,
     val logo: String? = null,
+    /** Access classification (migration 004, additive; 'free' today). */
+    val access_class: String? = null,
+    /**
+     * Origin of this channel in the app. Null = the shared backend
+     * catalogue. "playlist:<name>" = a user-added playlist channel,
+     * stored on-device only and never sent to the backend. This field
+     * is app-local: it is never read from the API payload (the API
+     * does not send it) and is only set when playlist channels are
+     * built on-device.
+     */
+    val origin: String? = null,
     val streams: List<StreamInfo> = emptyList()
 ) {
+    /** True when this channel came from a user-added playlist. */
+    val isUserPlaylist: Boolean get() = origin?.startsWith("playlist:") == true
+
+    /** Display name of the playlist this channel came from, or null. */
+    val playlistName: String? get() = origin?.removePrefix("playlist:")
+
     /** First playable stream, or null when the channel has none. */
     val firstStream: StreamInfo? get() = streams.firstOrNull { it.url.isNotEmpty() }
 
@@ -109,3 +128,55 @@ data class GuideData(
     val truncated: Boolean = false,
     val channels: List<GuideChannel> = emptyList()
 )
+
+/**
+ * A user-added playlist (v0.4.0, TiviMate model). Entered ON THE DEVICE,
+ * stored in the on-device SQLite database only, NEVER sent to the shared
+ * backend catalogue. The Xtream password is stored on-device only, never
+ * logged, and never included in a backup export.
+ */
+@Serializable
+data class UserPlaylist(
+    val id: Int = 0,
+    val name: String = "",
+    /** "m3u" or "xtream". */
+    val kind: String = "m3u",
+    /** M3U playlist URL, or the Xtream server base URL. */
+    val url: String = "",
+    val username: String? = null,
+    val channelCount: Int = 0,
+    val lastRefreshMs: Long = 0,
+    val lastError: String? = null
+)
+
+/** One channel parsed from a user playlist (M3U or Xtream). */
+@Serializable
+data class PlaylistChannel(
+    val name: String = "",
+    val url: String = "",
+    val logo: String? = null,
+    val group: String? = null,
+    val tvgId: String? = null,
+    val referrer: String? = null,
+    val userAgent: String? = null
+)
+
+/**
+ * The app's own update descriptor, read from
+ * https://northstream.goat-tees.ca/version.json (plan §9.2). A missing or
+ * unreachable descriptor is reported honestly as "couldn't check" — the
+ * check is never faked. The sha256 is filled in at release time; an
+ * update whose descriptor carries no usable sha256 is not downloaded.
+ */
+@Serializable
+data class VersionDescriptor(
+    val version: String? = null,
+    val versionCode: Int? = null,
+    val apkUrl: String? = null,
+    val sha256: String? = null,
+    val changelog: String? = null
+) {
+    /** True when the descriptor carries a real (non-placeholder) hash. */
+    val hasUsableSha256: Boolean get() =
+        !sha256.isNullOrBlank() && !sha256.contains("filled in")
+}

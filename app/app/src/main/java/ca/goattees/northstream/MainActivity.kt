@@ -2,9 +2,11 @@ package ca.goattees.northstream
 
 import android.content.Intent
 import android.content.SharedPreferences
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -12,25 +14,51 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import ca.goattees.northstream.data.ApiClient
 import ca.goattees.northstream.data.ApiResult
+import ca.goattees.northstream.data.AspectMode
+import ca.goattees.northstream.data.BackupManager
 import ca.goattees.northstream.data.Channel
 import ca.goattees.northstream.data.ChannelCache
 import ca.goattees.northstream.data.ChannelPrefs
+import ca.goattees.northstream.data.ClockFormat
 import ca.goattees.northstream.data.DiagnosticEntry
 import ca.goattees.northstream.data.GuideChannel
+import ca.goattees.northstream.data.PlaylistStore
 import ca.goattees.northstream.data.SettingsStore
 import ca.goattees.northstream.data.SourceInfo
+import ca.goattees.northstream.data.UpdateCheck
+import ca.goattees.northstream.data.UpdateManager
+import ca.goattees.northstream.data.UserPlaylist
+import ca.goattees.northstream.data.VersionDescriptor
+import ca.goattees.northstream.data.VpnMonitor
+import ca.goattees.northstream.data.hashPin
 import ca.goattees.northstream.playback.BufferProfile
 import ca.goattees.northstream.playback.PlaybackEngine
-import ca.goattees.northstream.ui.CategoryGroup
+import ca.goattees.northstream.ui.AboutScreen
+import ca.goattees.northstream.ui.AppearanceScreen
+import ca.goattees.northstream.ui.BackupScreen
 import ca.goattees.northstream.ui.DiagnosticsScreen
 import ca.goattees.northstream.ui.GuideScreen
+import ca.goattees.northstream.ui.GuideSettingsScreen
 import ca.goattees.northstream.ui.HomeScreen
 import ca.goattees.northstream.ui.ManageChannelsScreen
+import ca.goattees.northstream.ui.MultiViewScreen
+import ca.goattees.northstream.ui.MultiViewSession
+import ca.goattees.northstream.ui.ParentalScreen
+import ca.goattees.northstream.ui.PinEntryScreen
+import ca.goattees.northstream.ui.PlaybackSettingsScreen
+import ca.goattees.northstream.ui.PlaylistsScreen
 import ca.goattees.northstream.ui.PlayerScreen
+import ca.goattees.northstream.ui.SearchScreen
 import ca.goattees.northstream.ui.SettingsScreen
+import ca.goattees.northstream.ui.SourcesScreen
+import ca.goattees.northstream.ui.StartupScreen
+import ca.goattees.northstream.ui.UpdatesScreen
+import ca.goattees.northstream.ui.VpnScreen
+import ca.goattees.northstream.ui.friendlySourceName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -43,6 +71,14 @@ import java.util.Locale
  * saved in onPause and restored in onResume; the player surface/decoder is
  * released in onStop and restored in onStart; onNewIntent is handled.
  * No stock-launcher assumptions anywhere.
+ *
+ * v0.4.0 (TiviMate-style rebuild): settings hub with Appearance,
+ * Playback, TV Guide, Playlists, Sources, Parental controls, VPN
+ * monitor, Startup, Backup/restore, Updates and About; user playlists
+ * (M3U + Xtream Codes, on-device only); Services row on Home; search;
+ * player menu; experimental 2-stream MultiView behind a default-Off
+ * setting. The single-stream playback path (PlaybackEngine, buffer
+ * profiles, stream fallback, HLS mime-type fix) is untouched.
  */
 class MainActivity : ComponentActivity() {
 
@@ -59,16 +95,26 @@ class MainActivity : ComponentActivity() {
         private const val SCREEN_HOME = "home"
     }
 
-    private enum class Screen { GUIDE, HOME, PLAYER, SETTINGS, DIAGNOSTICS, MANAGE }
+    private enum class Screen {
+        GUIDE, HOME, PLAYER, SETTINGS, DIAGNOSTICS, MANAGE, SEARCH, MULTIVIEW,
+        SET_APPEARANCE, SET_PLAYBACK, SET_GUIDE, SET_PLAYLISTS, SET_SOURCES,
+        SET_PARENTAL, SET_VPN, SET_STARTUP, SET_BACKUP, SET_UPDATES, SET_ABOUT,
+        PIN_GATE
+    }
 
     private lateinit var settingsStore: SettingsStore
     private lateinit var cache: ChannelCache
+    private lateinit var playlistStore: PlaylistStore
     private lateinit var apiClient: ApiClient
     private lateinit var engine: PlaybackEngine
     private lateinit var playbackPrefs: SharedPreferences
+    private lateinit var vpnMonitor: VpnMonitor
+    private lateinit var updateManager: UpdateManager
 
     private var screen by mutableStateOf(Screen.GUIDE)
     private var channels by mutableStateOf<List<Channel>>(emptyList())
+    private var playlistChannels by mutableStateOf<List<Channel>>(emptyList())
+    private var userPlaylists by mutableStateOf<List<UserPlaylist>>(emptyList())
     private var guide by mutableStateOf<List<GuideChannel>>(emptyList())
     private var guideStatus by mutableStateOf<String?>(null)
     private var sources by mutableStateOf<List<SourceInfo>>(emptyList())
@@ -81,22 +127,69 @@ class MainActivity : ComponentActivity() {
     private var playerTitle by mutableStateOf("Test Stream")
     private var diagnostics by mutableStateOf<List<DiagnosticEntry>>(emptyList())
 
+    // Services filter on Home (null = All).
+    private var selectedService by mutableStateOf<String?>(null)
+
+    // Search.
+    private var searchQuery by mutableStateOf("")
+    private var searchResults by mutableStateOf<List<Channel>>(emptyList())
+
+    // Playlists screen state.
+    private var playlistStatus by mutableStateOf<String?>(null)
+    private var playlistBusy by mutableStateOf(false)
+
+    // Parental PIN gate: the channel waiting for a correct PIN.
+    private var pendingChannel by mutableStateOf<Channel?>(null)
+    private var pinGateError by mutableStateOf<String?>(null)
+
+    // Backup screen state.
+    private var backupStatus by mutableStateOf<String?>(null)
+    private var backupBusy by mutableStateOf(false)
+
+    // Updates screen state.
+    private var updateCheckStatus by mutableStateOf("Not checked yet")
+    private var updateAvailable by mutableStateOf<VersionDescriptor?>(null)
+    private var updateDownloadProgress by mutableStateOf<Int?>(null)
+    private var updateDownloadStatus by mutableStateOf<String?>(null)
+    private var updateInstallReady by mutableStateOf(false)
+    private var updateBusy by mutableStateOf(false)
+    private var updateFile: File? = null
+
+    // SAF launchers for backup export / import.
+    private val exportBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> uri?.let { exportBackupTo(it) } }
+
+    private val importBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> uri?.let { importBackupFrom(it) } }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settingsStore = SettingsStore(applicationContext)
         cache = ChannelCache(applicationContext)
+        playlistStore = PlaylistStore(cache)
         apiClient = ApiClient()
         engine = PlaybackEngine(applicationContext, cache, BufferProfile.DEFAULT)
         playbackPrefs = getSharedPreferences(PREFS_PLAYBACK, MODE_PRIVATE)
+        vpnMonitor = VpnMonitor(applicationContext)
+        updateManager = UpdateManager(applicationContext)
 
-        // Keep the engine on the persisted buffer profile.
+        // Keep the engine on the persisted buffer profile + decoder fallback.
         lifecycleScope.launch {
             settingsStore.bufferProfile.collect { profile ->
                 engine.applyBufferProfile(profile)
             }
         }
-
+        lifecycleScope.launch {
+            settingsStore.decoderFallback.collect { enabled ->
+                engine.applyDecoderFallback(enabled)
+            }
+        }
+        vpnMonitor.start()
+        loadPlaylists()
         refreshChannels()
+        checkForUpdatesQuietly()
 
         setContent {
             androidx.tv.material3.MaterialTheme {
@@ -110,11 +203,48 @@ class MainActivity : ComponentActivity() {
                     .collectAsState(initial = 0L)
                 val disabledSources by settingsStore.disabledSourceIds
                     .collectAsState(initial = emptySet())
+                val clockFormat by settingsStore.clockFormat
+                    .collectAsState(initial = ClockFormat.DEFAULT)
+                val accent by settingsStore.accent
+                    .collectAsState(initial = SettingsStore.ACCENT_RED)
+                val aspectMode by settingsStore.aspectMode
+                    .collectAsState(initial = AspectMode.DEFAULT)
+                val playbackSpeed by settingsStore.playbackSpeed
+                    .collectAsState(initial = 1.0f)
+                val decoderFallback by settingsStore.decoderFallback
+                    .collectAsState(initial = true)
+                val guideHoursAhead by settingsStore.guideHoursAhead
+                    .collectAsState(initial = 6)
+                val multiViewEnabled by settingsStore.multiViewEnabled
+                    .collectAsState(initial = false)
+                val pinHash by settingsStore.parentalPinHash
+                    .collectAsState(initial = null)
+                val lockedCategories by settingsStore.lockedCategories
+                    .collectAsState(initial = emptySet())
+                val lockedChannelIds by settingsStore.lockedChannelIds
+                    .collectAsState(initial = emptySet())
+                val recentSearches by settingsStore.recentSearches
+                    .collectAsState(initial = emptyList())
+                val vpnDetail by vpnMonitor.detail.collectAsState()
 
-                val visibleChannels = visibleChannels(channels, disabledSources)
+                val allChannels = channels + playlistChannels
+                val serviceFiltered = if (selectedService == null) {
+                    allChannels
+                } else {
+                    allChannels.filter { channel ->
+                        serviceMatches(channel, selectedService!!)
+                    }
+                }
+                val visibleChannels = visibleChannels(serviceFiltered, disabledSources)
                 val favoriteChannels = visibleChannels.filter { isFavorite(it) }
                 val groups = categoryGroups(visibleChannels)
-                val manageList = orderedChannels(channels)
+                val manageList = orderedChannels(allChannels)
+                val services = allChannels.mapNotNull { channel ->
+                    if (channel.isUserPlaylist) channel.playlistName
+                    else channel.firstStream?.source_name?.let { friendlySourceName(it) }
+                }.distinct().sorted()
+                val categories = allChannels.flatMap { it.categories ?: emptyList() }
+                    .map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
 
                 when (screen) {
                     Screen.GUIDE -> GuideScreen(
@@ -123,14 +253,8 @@ class MainActivity : ComponentActivity() {
                         displayName = { displayName(it) },
                         isFavorite = { isFavorite(it) },
                         guideStatus = guideStatus,
-                        onPlayChannel = { channel ->
-                            val streams = channel.streams.filter { it.url.isNotEmpty() }
-                            if (streams.isNotEmpty()) {
-                                playerTitle = displayName(channel)
-                                engine.playChannel(streams, label = displayName(channel))
-                                screen = Screen.PLAYER
-                            }
-                        },
+                        clockFormat = clockFormat,
+                        onPlayChannel = { tryPlayChannel(it) },
                         onOpenChannelList = { screen = Screen.HOME },
                         onOpenSettings = { screen = Screen.SETTINGS },
                         onOpenDiagnostics = {
@@ -147,48 +271,181 @@ class MainActivity : ComponentActivity() {
                         backendStatus = backendStatus,
                         isCachedData = isCachedData,
                         cacheAgeText = cacheAgeText,
+                        services = services,
+                        selectedService = selectedService,
+                        onSelectService = { selectedService = it },
+                        vpnLabel = vpnDetail.status.label,
+                        clockFormat = clockFormat,
+                        multiViewEnabled = multiViewEnabled,
                         onPlayTestStream = {
                             playerTitle = "Test Stream"
                             engine.play(PlaybackEngine.TEST_STREAM_URL, label = "Test Stream")
+                            applyPlaybackSettings(aspectMode, playbackSpeed)
                             screen = Screen.PLAYER
                         },
-                        onPlayChannel = { channel ->
-                            val streams = channel.streams.filter { it.url.isNotEmpty() }
-                            if (streams.isNotEmpty()) {
-                                playerTitle = displayName(channel)
-                                engine.playChannel(streams, label = displayName(channel))
-                                screen = Screen.PLAYER
-                            }
-                        },
+                        onPlayChannel = { tryPlayChannel(it) },
                         onOpenSettings = { screen = Screen.SETTINGS },
                         onOpenDiagnostics = {
                             diagnostics = cache.getDiagnostics()
                             screen = Screen.DIAGNOSTICS
                         },
                         onManageChannels = { screen = Screen.MANAGE },
-                        onOpenGuide = { screen = Screen.GUIDE }
+                        onOpenGuide = { screen = Screen.GUIDE },
+                        onOpenSearch = { screen = Screen.SEARCH },
+                        onOpenMultiView = { screen = Screen.MULTIVIEW }
                     )
                     Screen.PLAYER -> PlayerScreen(
                         engine = engine,
                         title = playerTitle,
+                        aspectMode = aspectMode,
+                        playbackSpeed = playbackSpeed,
+                        onAspectSelected = { mode ->
+                            lifecycleScope.launch { settingsStore.setAspectMode(mode) }
+                        },
+                        onSpeedSelected = { speed ->
+                            lifecycleScope.launch { settingsStore.setPlaybackSpeed(speed) }
+                        },
                         onBack = {
                             engine.stop()
                             clearPlaybackState()
                             screen = Screen.GUIDE
                         }
                     )
-                    Screen.SETTINGS -> SettingsScreen(
-                        bufferProfile = bufferProfile,
-                        startOnBoot = startOnBoot,
-                        apiLastResult = apiLastResult,
-                        apiLastFetchText = if (apiLastFetchMs > 0) {
-                            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
-                                .format(Date(apiLastFetchMs))
-                        } else {
-                            "never"
+                    Screen.MULTIVIEW -> MultiViewScreen(
+                        channels = visibleChannels,
+                        displayName = { displayName(it) },
+                        cache = cache,
+                        onBack = { screen = Screen.GUIDE }
+                    )
+                    Screen.SEARCH -> SearchScreen(
+                        query = searchQuery,
+                        onQueryChange = { query ->
+                            searchQuery = query
+                            searchResults = searchChannels(query, visibleChannels)
                         },
-                        appVersionText = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                        backendVersionText = backendVersionText,
+                        results = searchResults,
+                        searched = searchQuery.isNotBlank(),
+                        recentSearches = recentSearches,
+                        displayName = { displayName(it) },
+                        onPlayChannel = { channel ->
+                            lifecycleScope.launch {
+                                settingsStore.addRecentSearch(searchQuery)
+                            }
+                            tryPlayChannel(channel)
+                        },
+                        onSelectRecent = { recent ->
+                            searchQuery = recent
+                            searchResults = searchChannels(recent, visibleChannels)
+                        },
+                        onClearRecent = {
+                            lifecycleScope.launch { settingsStore.clearRecentSearches() }
+                        },
+                        onBack = { screen = Screen.GUIDE }
+                    )
+                    Screen.PIN_GATE -> {
+                        val gated = pendingChannel
+                        if (gated != null) {
+                            PinEntryScreen(
+                                title = "Locked channel",
+                                subtitle = "Enter the parental PIN to play " +
+                                    "${displayName(gated)}.",
+                                errorText = pinGateError,
+                                onPinEntered = { pin ->
+                                    if (pinHash != null && hashPin(pin) == pinHash) {
+                                        pinGateError = null
+                                        pendingChannel = null
+                                        playChannel(gated)
+                                    } else {
+                                        pinGateError = "Wrong PIN — try again."
+                                    }
+                                },
+                                onCancel = {
+                                    pendingChannel = null
+                                    pinGateError = null
+                                    screen = Screen.GUIDE
+                                }
+                            )
+                        } else {
+                            androidx.compose.runtime.LaunchedEffect(Unit) {
+                                screen = Screen.GUIDE
+                            }
+                        }
+                    }
+                    Screen.SETTINGS -> SettingsScreen(
+                        onOpenSection = { id ->
+                            screen = when (id) {
+                                "appearance" -> Screen.SET_APPEARANCE
+                                "playback" -> Screen.SET_PLAYBACK
+                                "guide" -> Screen.SET_GUIDE
+                                "playlists" -> Screen.SET_PLAYLISTS
+                                "channels" -> Screen.MANAGE
+                                "sources" -> Screen.SET_SOURCES
+                                "parental" -> Screen.SET_PARENTAL
+                                "vpn" -> Screen.SET_VPN
+                                "startup" -> Screen.SET_STARTUP
+                                "backup" -> Screen.SET_BACKUP
+                                "updates" -> Screen.SET_UPDATES
+                                "about" -> Screen.SET_ABOUT
+                                "diagnostics" -> Screen.DIAGNOSTICS
+                                else -> Screen.SETTINGS
+                            }
+                        },
+                        onBack = { screen = Screen.GUIDE }
+                    )
+                    Screen.SET_APPEARANCE -> AppearanceScreen(
+                        clockFormat = clockFormat,
+                        accent = accent,
+                        onSelectClockFormat = { format ->
+                            lifecycleScope.launch { settingsStore.setClockFormat(format) }
+                        },
+                        onSelectAccent = { id ->
+                            lifecycleScope.launch { settingsStore.setAccent(id) }
+                        },
+                        onBack = { screen = Screen.SETTINGS }
+                    )
+                    Screen.SET_PLAYBACK -> PlaybackSettingsScreen(
+                        aspectMode = aspectMode,
+                        playbackSpeed = playbackSpeed,
+                        bufferProfile = bufferProfile,
+                        decoderFallback = decoderFallback,
+                        onSelectAspectMode = { mode ->
+                            lifecycleScope.launch { settingsStore.setAspectMode(mode) }
+                        },
+                        onSelectSpeed = { speed ->
+                            lifecycleScope.launch { settingsStore.setPlaybackSpeed(speed) }
+                        },
+                        onSelectBufferProfile = { profile ->
+                            lifecycleScope.launch { settingsStore.setBufferProfile(profile) }
+                        },
+                        onToggleDecoderFallback = { enabled ->
+                            lifecycleScope.launch { settingsStore.setDecoderFallback(enabled) }
+                        },
+                        onBack = { screen = Screen.SETTINGS }
+                    )
+                    Screen.SET_GUIDE -> GuideSettingsScreen(
+                        guideHoursAhead = guideHoursAhead,
+                        guideStatus = guideStatus,
+                        onSelectHoursAhead = { hours ->
+                            lifecycleScope.launch { settingsStore.setGuideHoursAhead(hours) }
+                        },
+                        onRefreshGuide = {
+                            refreshGuide()
+                        },
+                        onBack = { screen = Screen.SETTINGS }
+                    )
+                    Screen.SET_PLAYLISTS -> PlaylistsScreen(
+                        playlists = userPlaylists,
+                        statusMessage = playlistStatus,
+                        busy = playlistBusy,
+                        onAddM3u = { name, url -> addM3uPlaylist(name, url) },
+                        onAddXtream = { name, server, user, pass ->
+                            addXtreamPlaylist(name, server, user, pass)
+                        },
+                        onRefresh = { playlist -> refreshPlaylist(playlist) },
+                        onRemove = { playlist -> removePlaylist(playlist) },
+                        onBack = { screen = Screen.SETTINGS }
+                    )
+                    Screen.SET_SOURCES -> SourcesScreen(
                         sources = sources,
                         sourcesStatus = sourcesStatus,
                         disabledSourceIds = disabledSources,
@@ -197,28 +454,104 @@ class MainActivity : ComponentActivity() {
                                 settingsStore.setSourceEnabled(source.id, enabled)
                             }
                         },
-                        onSelectBufferProfile = { profile ->
+                        onBack = { screen = Screen.SETTINGS }
+                    )
+                    Screen.SET_PARENTAL -> ParentalScreen(
+                        pinHash = pinHash,
+                        lockedCategories = lockedCategories,
+                        categories = categories,
+                        lockedChannelCount = lockedChannelIds.size,
+                        onSetPinHash = { hash ->
+                            lifecycleScope.launch { settingsStore.setParentalPinHash(hash) }
+                        },
+                        onRemovePin = {
                             lifecycleScope.launch {
-                                settingsStore.setBufferProfile(profile)
+                                settingsStore.setParentalPinHash(null)
                             }
                         },
+                        onToggleCategory = { category ->
+                            lifecycleScope.launch {
+                                val current = lockedCategories.toMutableSet()
+                                if (category in current) current.remove(category)
+                                else current.add(category)
+                                settingsStore.setLockedCategories(current)
+                            }
+                        },
+                        onBack = { screen = Screen.SETTINGS }
+                    )
+                    Screen.SET_VPN -> VpnScreen(
+                        detail = vpnDetail,
+                        onRefresh = { vpnMonitor.refresh() },
+                        onBack = { screen = Screen.SETTINGS }
+                    )
+                    Screen.SET_STARTUP -> StartupScreen(
+                        startOnBoot = startOnBoot,
                         onToggleStartOnBoot = { enabled ->
                             lifecycleScope.launch {
                                 settingsStore.setStartOnBoot(enabled)
                             }
                         },
-                        onOpenDiagnostics = {
-                            diagnostics = cache.getDiagnostics()
-                            screen = Screen.DIAGNOSTICS
+                        onBack = { screen = Screen.SETTINGS }
+                    )
+                    Screen.SET_BACKUP -> BackupScreen(
+                        statusMessage = backupStatus,
+                        busy = backupBusy,
+                        onExport = {
+                            backupBusy = true
+                            backupStatus = null
+                            exportBackupLauncher.launch("north-streams-backup.json")
                         },
-                        onBack = { screen = Screen.GUIDE }
+                        onImport = {
+                            backupBusy = true
+                            backupStatus = null
+                            importBackupLauncher.launch(arrayOf("application/json", "text/plain"))
+                        },
+                        onBack = { screen = Screen.SETTINGS }
+                    )
+                    Screen.SET_UPDATES -> UpdatesScreen(
+                        appVersionText = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                        checkStatus = updateCheckStatus,
+                        available = updateAvailable,
+                        downloadProgress = updateDownloadProgress,
+                        downloadStatus = updateDownloadStatus,
+                        installReady = updateInstallReady,
+                        busy = updateBusy,
+                        onCheck = { checkForUpdates() },
+                        onDownload = { downloadUpdate() },
+                        onInstall = {
+                            updateFile?.let { file ->
+                                startActivity(updateManager.installIntent(file))
+                            }
+                        },
+                        onBack = { screen = Screen.SETTINGS }
+                    )
+                    Screen.SET_ABOUT -> AboutScreen(
+                        appVersionText = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                        backendVersionText = backendVersionText,
+                        apiLastResult = apiLastResult,
+                        apiLastFetchText = if (apiLastFetchMs > 0) {
+                            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+                                .format(Date(apiLastFetchMs))
+                        } else {
+                            "never"
+                        },
+                        onBack = { screen = Screen.SETTINGS }
                     )
                     Screen.MANAGE -> ManageChannelsScreen(
                         channels = manageList,
                         prefs = prefs,
+                        lockedChannelIds = lockedChannelIds,
                         displayName = { displayName(it) },
                         onToggleFavorite = { toggleFavorite(it) },
                         onToggleHidden = { toggleHidden(it) },
+                        onToggleLocked = { channel ->
+                            lifecycleScope.launch {
+                                val current = lockedChannelIds.toMutableSet()
+                                if (channel.id in current) current.remove(channel.id)
+                                else current.add(channel.id)
+                                settingsStore.setLockedChannelIds(current)
+                            }
+                        },
                         onRename = { channel, name -> renameChannel(channel, name) },
                         onMoveUp = { moveChannel(it, -1) },
                         onMoveDown = { moveChannel(it, 1) },
@@ -272,6 +605,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        vpnMonitor.refresh()
         // Restore the UI screen saved in onPause.
         if (playbackPrefs.getString(KEY_SCREEN, SCREEN_HOME) == SCREEN_PLAYER &&
             playbackPrefs.getString(KEY_URL, null) != null
@@ -288,12 +622,15 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         savePlaybackState()
         // Release the player surface/decoder while in the background (§8.4):
-        // no decoder is held while NorthStream is not visible.
+        // no decoder is held while NorthStream is not visible. The
+        // experimental MultiView engines are stopped too.
+        MultiViewSession.engines.forEach { it.stop() }
         engine.releasePlayer()
         super.onStop()
     }
 
     override fun onDestroy() {
+        vpnMonitor.stop()
         engine.release()
         super.onDestroy()
     }
@@ -348,11 +685,11 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * TV guide (Phase 5): fetch now-60min to now+360min right after the
-     * channels load. On success the EPG cache is replaced; on failure the
-     * cached guide is shown and labelled with its age. The guide endpoint
-     * may not exist on the backend yet (404) — that is reported honestly
-     * as "Guide unavailable", never faked.
+     * TV guide (Phase 5): fetch now-60min to now+<guide hours> right after
+     * the channels load. On success the EPG cache is replaced; on failure
+     * the cached guide is shown and labelled with its age. The guide
+     * endpoint may not exist on the backend yet (404) — that is reported
+     * honestly as "Guide unavailable", never faked.
      *
      * Fetched in batches of 250 channels: the full 7-hour window holds
      * ~11,500 programmes across the catalogue (measured 2026-11-30
@@ -360,13 +697,17 @@ class MainActivity : ComponentActivity() {
      * one unfiltered call would return truncated=true and drop the
      * late-alphabet channels. Batches stay well under the cap; the
      * cache is replaced once, only after every batch succeeds, so a
-     * failed batch never leaves a half-filled guide behind.
+     * failed batch never leaves a half-filled guide behind. Only
+     * catalogue channels are fetched (playlist channels have no guide).
      */
     private fun refreshGuide() {
         lifecycleScope.launch {
+            val hoursAhead = runCatching {
+                kotlinx.coroutines.flow.first(settingsStore.guideHoursAhead)
+            }.getOrDefault(6)
             val nowSec = System.currentTimeMillis() / 1_000
             val fromSec = nowSec - 3_600
-            val toSec = nowSec + 6 * 3_600
+            val toSec = nowSec + hoursAhead * 3_600L
             val merged = mutableListOf<GuideChannel>()
             for (batch in channels.map { it.id }.chunked(250)) {
                 when (val result = apiClient.fetchGuide(fromSec, toSec, batch)) {
@@ -421,6 +762,262 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ------------------------------------------------------------ playlists
+
+    /** Load user playlists + their channels from on-device storage. */
+    private fun loadPlaylists() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val playlists = cache.getPlaylists()
+            val channels = playlistStore.allPlaylistChannels()
+            withContext(Dispatchers.Main) {
+                userPlaylists = playlists
+                playlistChannels = channels
+            }
+        }
+    }
+
+    private fun addM3uPlaylist(name: String, url: String) {
+        playlistBusy = true
+        playlistStatus = "Fetching playlist…"
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val parsed = playlistStore.fetchM3u(url)
+                val id = cache.addPlaylist(name, "m3u", url, null, null)
+                cache.replacePlaylistChannels(id.toInt(), parsed)
+                cache.updatePlaylistMeta(
+                    id.toInt(), parsed.size, System.currentTimeMillis(), null
+                )
+                withContext(Dispatchers.Main) {
+                    playlistStatus = "Added \"$name\" — ${parsed.size} channel(s)"
+                    playlistBusy = false
+                    loadPlaylists()
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    playlistStatus = "Could not add playlist: " +
+                        (e.message ?: e.javaClass.simpleName)
+                    playlistBusy = false
+                }
+            }
+        }
+    }
+
+    private fun addXtreamPlaylist(
+        name: String,
+        server: String,
+        username: String,
+        password: String
+    ) {
+        playlistBusy = true
+        playlistStatus = "Signing in to your server…"
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val parsed = playlistStore.fetchXtream(server, username, password)
+                val id = cache.addPlaylist(name, "xtream", server, username, password)
+                cache.replacePlaylistChannels(id.toInt(), parsed)
+                cache.updatePlaylistMeta(
+                    id.toInt(), parsed.size, System.currentTimeMillis(), null
+                )
+                withContext(Dispatchers.Main) {
+                    playlistStatus = "Added \"$name\" — ${parsed.size} channel(s)"
+                    playlistBusy = false
+                    loadPlaylists()
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    playlistStatus = "Could not add login: " +
+                        (e.message ?: e.javaClass.simpleName)
+                    playlistBusy = false
+                }
+            }
+        }
+    }
+
+    private fun refreshPlaylist(playlist: UserPlaylist) {
+        playlistBusy = true
+        playlistStatus = "Refreshing \"${playlist.name}\"…"
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val parsed = when (playlist.kind) {
+                    "xtream" -> {
+                        val password = cache.getPlaylistPassword(playlist.id)
+                            ?: throw IllegalStateException(
+                                "Stored login is missing — remove and re-add this playlist"
+                            )
+                        playlistStore.fetchXtream(
+                            playlist.url, playlist.username ?: "", password
+                        )
+                    }
+                    else -> playlistStore.fetchM3u(playlist.url)
+                }
+                cache.replacePlaylistChannels(playlist.id, parsed)
+                cache.updatePlaylistMeta(
+                    playlist.id, parsed.size, System.currentTimeMillis(), null
+                )
+                withContext(Dispatchers.Main) {
+                    playlistStatus = "Refreshed \"${playlist.name}\" — ${parsed.size} channel(s)"
+                    playlistBusy = false
+                    loadPlaylists()
+                }
+            } catch (e: Exception) {
+                cache.updatePlaylistMeta(
+                    playlist.id, playlist.channelCount,
+                    playlist.lastRefreshMs,
+                    e.message ?: e.javaClass.simpleName
+                )
+                withContext(Dispatchers.Main) {
+                    playlistStatus = "Refresh failed: " +
+                        (e.message ?: e.javaClass.simpleName)
+                    playlistBusy = false
+                    loadPlaylists()
+                }
+            }
+        }
+    }
+
+    private fun removePlaylist(playlist: UserPlaylist) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            cache.deletePlaylist(playlist.id)
+            withContext(Dispatchers.Main) {
+                playlistStatus = "Removed \"${playlist.name}\""
+                loadPlaylists()
+            }
+        }
+    }
+
+    // ------------------------------------------------------- backup / restore
+
+    private fun exportBackupTo(uri: Uri) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val snapshot = settingsStore.snapshotSettings()
+                val text = BackupManager.buildBackup(snapshot, prefs)
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(text.toByteArray(Charsets.UTF_8))
+                } ?: throw IllegalStateException("Could not open the chosen file")
+                withContext(Dispatchers.Main) {
+                    backupBusy = false
+                    backupStatus = "Backup exported."
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    backupBusy = false
+                    backupStatus = "Export failed: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
+        }
+    }
+
+    private fun importBackupFrom(uri: Uri) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val text = contentResolver.openInputStream(uri)?.use { input ->
+                    input.readBytes().toString(Charsets.UTF_8)
+                } ?: throw IllegalStateException("Could not open the chosen file")
+                val parsed = BackupManager.parseBackup(text).getOrThrow()
+                parsed.settings?.let { settingsStore.restoreSettings(it) }
+                cache.replaceChannelPrefs(
+                    parsed.channelPrefs.map {
+                        ChannelPrefs(
+                            channelId = it.channelId,
+                            favorite = it.favorite,
+                            hidden = it.hidden,
+                            displayName = it.displayName,
+                            sortOrder = it.sortOrder
+                        )
+                    }
+                )
+                withContext(Dispatchers.Main) {
+                    backupBusy = false
+                    backupStatus = "Backup restored — ${parsed.channelPrefs.size} " +
+                        "channel setting(s) applied. Your PIN and playlists were " +
+                        "not part of the backup."
+                    reloadPrefs()
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    backupBusy = false
+                    backupStatus = "Import failed: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------- updates
+
+    /** Quiet check on launch: the Updates screen shows the result. */
+    private fun checkForUpdatesQuietly() {
+        lifecycleScope.launch {
+            when (val check = updateManager.checkForUpdate(BuildConfig.VERSION_CODE)) {
+                is UpdateCheck.Unavailable -> {
+                    updateCheckStatus = "Couldn't check for updates (${check.reason})"
+                    updateAvailable = null
+                }
+                is UpdateCheck.UpToDate -> {
+                    updateCheckStatus = "You are up to date " +
+                        "(${check.descriptor.version ?: "unknown version"})"
+                    updateAvailable = null
+                }
+                is UpdateCheck.Available -> {
+                    updateCheckStatus = "An update is available"
+                    updateAvailable = check.descriptor
+                }
+            }
+        }
+    }
+
+    private fun checkForUpdates() {
+        updateBusy = true
+        updateCheckStatus = "Checking for updates…"
+        updateAvailable = null
+        updateDownloadStatus = null
+        updateInstallReady = false
+        lifecycleScope.launch {
+            when (val check = updateManager.checkForUpdate(BuildConfig.VERSION_CODE)) {
+                is UpdateCheck.Unavailable -> {
+                    updateCheckStatus = "Couldn't check for updates (${check.reason})"
+                    updateAvailable = null
+                }
+                is UpdateCheck.UpToDate -> {
+                    updateCheckStatus = "You are up to date " +
+                        "(${check.descriptor.version ?: "unknown version"})"
+                    updateAvailable = null
+                }
+                is UpdateCheck.Available -> {
+                    updateCheckStatus = "An update is available"
+                    updateAvailable = check.descriptor
+                }
+            }
+            updateBusy = false
+        }
+    }
+
+    private fun downloadUpdate() {
+        val descriptor = updateAvailable ?: return
+        updateBusy = true
+        updateDownloadProgress = 0
+        updateDownloadStatus = null
+        updateInstallReady = false
+        lifecycleScope.launch {
+            when (val result = updateManager.downloadAndValidate(descriptor) { progress ->
+                updateDownloadProgress = progress
+            }) {
+                is ca.goattees.northstream.data.DownloadResult.Ready -> {
+                    updateFile = result.file
+                    updateDownloadProgress = 100
+                    updateDownloadStatus = "Download verified — ready to install."
+                    updateInstallReady = true
+                }
+                is ca.goattees.northstream.data.DownloadResult.Failed -> {
+                    updateDownloadProgress = null
+                    updateDownloadStatus = result.reason
+                    updateInstallReady = false
+                }
+            }
+            updateBusy = false
+        }
+    }
+
     // ------------------------------------------------------- channel management
 
     /** Local display name (Phase 3 rename), falling back to the API name. */
@@ -436,9 +1033,11 @@ class MainActivity : ComponentActivity() {
 
     /** A channel shows on Home only if it has a stream from an enabled
      * source — or from no source at all (unattributed streams are not
-     * hidden by a source toggle). */
+     * hidden by a source toggle). Playlist channels are never hidden
+     * by a source toggle (they are the user's own). */
     private fun isSourceAllowed(channel: Channel, disabled: Set<Int>): Boolean {
         if (disabled.isEmpty()) return true
+        if (channel.isUserPlaylist) return true
         val streamSources = channel.streams.mapNotNull { it.source_id }
         if (streamSources.isEmpty()) return true
         return streamSources.any { it !in disabled }
@@ -463,12 +1062,34 @@ class MainActivity : ComponentActivity() {
         .map { it.value }
 
     /** Category rows for Home, alphabetical, from each channel's first category. */
-    private fun categoryGroups(visible: List<Channel>): List<CategoryGroup> =
+    private fun categoryGroups(visible: List<Channel>): List<ca.goattees.northstream.ui.CategoryGroup> =
         visible.groupBy { channel ->
             channel.categories?.firstOrNull()?.takeIf { it.isNotBlank() }
                 ?.replaceFirstChar { it.uppercaseChar() } ?: "Other"
-        }.map { (label, list) -> CategoryGroup(label, list) }
+        }.map { (label, list) -> ca.goattees.northstream.ui.CategoryGroup(label, list) }
             .sortedBy { it.label }
+
+    /** True when the channel belongs to the Services filter label. */
+    private fun serviceMatches(channel: Channel, service: String): Boolean =
+        if (channel.isUserPlaylist) {
+            channel.playlistName == service
+        } else {
+            channel.streams.any { friendlySourceName(it.source_name) == service }
+        }
+
+    /** Search across name, category and network (case-insensitive). */
+    private fun searchChannels(query: String, pool: List<Channel>): List<Channel> {
+        val needle = query.trim().lowercase(Locale.getDefault())
+        if (needle.isEmpty()) return emptyList()
+        return pool.filter { channel ->
+            displayName(channel).lowercase(Locale.getDefault()).contains(needle) ||
+                channel.name.lowercase(Locale.getDefault()).contains(needle) ||
+                (channel.network?.lowercase(Locale.getDefault())?.contains(needle) == true) ||
+                (channel.categories?.any {
+                    it.lowercase(Locale.getDefault()).contains(needle)
+                } == true)
+        }
+    }
 
     private fun reloadPrefs() {
         lifecycleScope.launch(Dispatchers.IO) {
@@ -516,7 +1137,7 @@ class MainActivity : ComponentActivity() {
 
     /** Move a channel one step in the Manage list (delta -1 = up, +1 = down). */
     private fun moveChannel(channel: Channel, delta: Int) {
-        val ordered = orderedChannels(channels)
+        val ordered = orderedChannels(channels + playlistChannels)
         val index = ordered.indexOfFirst { it.id == channel.id }
         val otherIndex = index + delta
         if (index < 0 || otherIndex < 0 || otherIndex > ordered.lastIndex) return
@@ -529,6 +1150,57 @@ class MainActivity : ComponentActivity() {
     }
 
     // -------------------------------------------------------- playback state
+
+    /** Play a channel, honouring the parental PIN lock. */
+    private fun tryPlayChannel(channel: Channel) {
+        lifecycleScope.launch {
+            val pin = runCatching {
+                kotlinx.coroutines.flow.first(settingsStore.parentalPinHash)
+            }.getOrNull()
+            if (pin == null) {
+                playChannel(channel)
+                return@launch
+            }
+            val lockedCats = runCatching {
+                kotlinx.coroutines.flow.first(settingsStore.lockedCategories)
+            }.getOrDefault(emptySet())
+            val lockedIds = runCatching {
+                kotlinx.coroutines.flow.first(settingsStore.lockedChannelIds)
+            }.getOrDefault(emptySet())
+            val channelLocked = channel.id in lockedIds ||
+                (channel.categories?.any { it.trim() in lockedCats } == true)
+            if (!channelLocked) {
+                playChannel(channel)
+            } else {
+                pendingChannel = channel
+                pinGateError = null
+                screen = Screen.PIN_GATE
+            }
+        }
+    }
+
+    private fun playChannel(channel: Channel) {
+        val streams = channel.streams.filter { it.url.isNotEmpty() }
+        if (streams.isEmpty()) return
+        playerTitle = displayName(channel)
+        engine.playChannel(streams, label = displayName(channel))
+        lifecycleScope.launch {
+            val aspect = runCatching {
+                kotlinx.coroutines.flow.first(settingsStore.aspectMode)
+            }.getOrDefault(AspectMode.DEFAULT)
+            val speed = runCatching {
+                kotlinx.coroutines.flow.first(settingsStore.playbackSpeed)
+            }.getOrDefault(1.0f)
+            applyPlaybackSettings(aspect, speed)
+        }
+        screen = Screen.PLAYER
+    }
+
+    /** Apply the persisted aspect mode + playback speed to the engine. */
+    private fun applyPlaybackSettings(aspect: AspectMode, speed: Float) {
+        engine.setAspectMode(aspect)
+        engine.setPlaybackSpeed(speed)
+    }
 
     private fun savePlaybackState() {
         val url = engine.currentStreamUrl

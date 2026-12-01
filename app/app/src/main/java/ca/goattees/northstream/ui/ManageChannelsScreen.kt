@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Button
 import androidx.tv.material3.Card
+import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import ca.goattees.northstream.data.Channel
@@ -46,9 +47,11 @@ import ca.goattees.northstream.data.ChannelPrefs
 fun ManageChannelsScreen(
     channels: List<Channel>,
     prefs: Map<Int, ChannelPrefs>,
+    lockedChannelIds: Set<Int>,
     displayName: (Channel) -> String,
     onToggleFavorite: (Channel) -> Unit,
     onToggleHidden: (Channel) -> Unit,
+    onToggleLocked: (Channel) -> Unit,
     onRename: (Channel, String?) -> Unit,
     onMoveUp: (Channel) -> Unit,
     onMoveDown: (Channel) -> Unit,
@@ -85,9 +88,10 @@ fun ManageChannelsScreen(
             }
             item {
                 Text(
-                    text = "Favorites, hiding, renaming and order are stored on this " +
-                        "device only. Hidden channels stay here so they can be " +
-                        "brought back; nothing is deleted.",
+                    text = "Favorites, hiding, renaming, locking and order are stored " +
+                        "on this device only. Hidden channels stay here so they " +
+                        "can be brought back; nothing is deleted. A locked " +
+                        "channel asks for the parental PIN before it plays.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color(0xFFCCCCCC)
                 )
@@ -106,7 +110,15 @@ fun ManageChannelsScreen(
                     val pref = prefs[channel.id]
                     val isFavorite = pref?.favorite == true
                     val isHidden = pref?.hidden == true
-                    Card(onClick = {}) {
+                    val isLocked = channel.id in lockedChannelIds
+                    Card(
+                        onClick = {},
+                        shape = Goat.CardShape,
+                        colors = CardDefaults.colors(
+                            containerColor = Goat.Surface,
+                            contentColor = Goat.Text
+                        )
+                    ) {
                         Column(modifier = Modifier.padding(20.dp)) {
                             Text(
                                 text = displayName(channel),
@@ -119,9 +131,13 @@ fun ManageChannelsScreen(
                                 }
                                 if (isFavorite) add("Favorite")
                                 if (isHidden) add("Hidden from Home")
+                                if (isLocked) add("Locked (PIN)")
+                                if (channel.isUserPlaylist) {
+                                    add("Playlist · ${channel.playlistName ?: "My playlist"}")
+                                }
                                 channel.country?.takeIf { it.isNotEmpty() }?.let { add(it) }
                                 channel.firstStream?.source_name
-                                    ?.takeIf { it.isNotEmpty() }?.let { add(it) }
+                                    ?.takeIf { it.isNotEmpty() }?.let { add(friendlySourceName(it)) }
                             }.joinToString(" · ")
                             if (status.isNotEmpty()) {
                                 Text(
@@ -161,6 +177,9 @@ fun ManageChannelsScreen(
                                     }
                                     Button(onClick = { onToggleHidden(channel) }) {
                                         Text(if (isHidden) "Unhide" else "Hide")
+                                    }
+                                    Button(onClick = { onToggleLocked(channel) }) {
+                                        Text(if (isLocked) "● Locked" else "○ Lock")
                                     }
                                     Button(onClick = {
                                         renameText = displayName(channel)

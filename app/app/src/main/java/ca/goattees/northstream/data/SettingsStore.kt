@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -17,18 +18,54 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
     name = "northstream_settings"
 )
 
+/** Clock display format for the guide and header clock. */
+enum class ClockFormat(val id: String, val label: String) {
+    HOUR_24("24h", "24-hour"),
+    HOUR_12("12h", "12-hour");
+
+    companion object {
+        val DEFAULT = HOUR_24
+        fun fromId(id: String?): ClockFormat =
+            entries.firstOrNull { it.id == id } ?: DEFAULT
+    }
+}
+
+/** Player aspect mode. Fit shows the whole picture; Fill crops to fill
+ * the screen (ExoPlayer SCALE_TO_FIT_WITH_CROPPING). */
+enum class AspectMode(val id: String, val label: String) {
+    FIT("fit", "Fit (whole picture)"),
+    FILL("fill", "Fill (crop to screen)");
+
+    companion object {
+        val DEFAULT = FIT
+        fun fromId(id: String?): AspectMode =
+            entries.firstOrNull { it.id == id } ?: DEFAULT
+    }
+}
+
 /**
  * App settings, persisted in DataStore (plan §8.1, §8.3).
  *
  * - Buffer profile: Balanced default, selectable in Settings → Playback.
  * - Startup toggle: "Start NorthStream automatically at device startup",
- *   default Off (Phase 6 feature; the BootReceiver + toggle are foundation
- *   only in this skeleton).
- * - Disabled sources (Phase 3): source ids the user switched off in
- *   Settings → Sources. Disabled sources' channels are hidden from Home
- *   (a channel still shows if it has a stream from an enabled source, or
- *   from no source at all). Nothing is deleted; the choice is local only.
+ *   default Off (BootReceiver only launches when this is on).
+ * - Disabled sources: source ids the user switched off in Settings →
+ *   Sources. Disabled sources' channels are hidden from Home (a channel
+ *   still shows if it has a stream from an enabled source, or from no
+ *   source at all). Nothing is deleted; the choice is local only.
  * - API status: last fetch result + time, shown in Settings.
+ * - Appearance (v0.4.0): clock format (24h default), accent (GOAT red
+ *   default; white is the only other choice — the theme stays black).
+ * - Playback (v0.4.0): aspect mode, playback speed, decoder fallback
+ *   (allow software fallback when hardware decoding fails — the only
+ *   decode preference ExoPlayer can actually honour without extension
+ *   decoders, which this build does not ship).
+ * - TV Guide (v0.4.0): hours of guide fetched ahead (6h default).
+ * - MultiView (v0.4.0, experimental): off by default.
+ * - Parental controls (v0.4.0): PIN stored as a SHA-256 hash on-device
+ *   only, never sent anywhere; locked categories / channel ids are
+ *   local-only lists. A forgotten PIN resets by clearing app data.
+ * - Recent searches (v0.4.0): last 10, local only.
  */
 class SettingsStore(private val context: Context) {
 
@@ -38,6 +75,20 @@ class SettingsStore(private val context: Context) {
         private val KEY_API_LAST_FETCH = longPreferencesKey("api_last_fetch_ms")
         private val KEY_API_LAST_RESULT = stringPreferencesKey("api_last_result")
         private val KEY_DISABLED_SOURCES = stringPreferencesKey("disabled_source_ids")
+        private val KEY_CLOCK_FORMAT = stringPreferencesKey("clock_format")
+        private val KEY_ACCENT = stringPreferencesKey("accent")
+        private val KEY_ASPECT_MODE = stringPreferencesKey("aspect_mode")
+        private val KEY_PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
+        private val KEY_DECODER_FALLBACK = booleanPreferencesKey("decoder_fallback")
+        private val KEY_GUIDE_HOURS_AHEAD = stringPreferencesKey("guide_hours_ahead")
+        private val KEY_MULTIVIEW_ENABLED = booleanPreferencesKey("multiview_enabled")
+        private val KEY_PARENTAL_PIN_HASH = stringPreferencesKey("parental_pin_hash")
+        private val KEY_LOCKED_CATEGORIES = stringPreferencesKey("locked_categories")
+        private val KEY_LOCKED_CHANNELS = stringPreferencesKey("locked_channel_ids")
+        private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
+
+        const val ACCENT_RED = "red"
+        const val ACCENT_WHITE = "white"
     }
 
     val bufferProfile: Flow<BufferProfile> =
@@ -69,6 +120,74 @@ class SettingsStore(private val context: Context) {
                 ?.toSet() ?: emptySet()
         }
 
+    val clockFormat: Flow<ClockFormat> =
+        context.settingsDataStore.data.map { prefs ->
+            ClockFormat.fromId(prefs[KEY_CLOCK_FORMAT])
+        }
+
+    /** Accent colour id: "red" (GOAT red, default) or "white". */
+    val accent: Flow<String> =
+        context.settingsDataStore.data.map { prefs ->
+            prefs[KEY_ACCENT] ?: ACCENT_RED
+        }
+
+    val aspectMode: Flow<AspectMode> =
+        context.settingsDataStore.data.map { prefs ->
+            AspectMode.fromId(prefs[KEY_ASPECT_MODE])
+        }
+
+    val playbackSpeed: Flow<Float> =
+        context.settingsDataStore.data.map { prefs ->
+            prefs[KEY_PLAYBACK_SPEED] ?: 1.0f
+        }
+
+    /** Allow software decoder fallback when hardware decoding fails. */
+    val decoderFallback: Flow<Boolean> =
+        context.settingsDataStore.data.map { prefs ->
+            prefs[KEY_DECODER_FALLBACK] ?: true
+        }
+
+    /** Hours of guide fetched ahead of now (6h default, 6/12/24). */
+    val guideHoursAhead: Flow<Int> =
+        context.settingsDataStore.data.map { prefs ->
+            prefs[KEY_GUIDE_HOURS_AHEAD]?.toIntOrNull()?.takeIf { it in 1..24 } ?: 6
+        }
+
+    val multiViewEnabled: Flow<Boolean> =
+        context.settingsDataStore.data.map { prefs ->
+            prefs[KEY_MULTIVIEW_ENABLED] ?: false
+        }
+
+    /** SHA-256 hex of the parental PIN, or null when no PIN is set. */
+    val parentalPinHash: Flow<String?> =
+        context.settingsDataStore.data.map { prefs ->
+            prefs[KEY_PARENTAL_PIN_HASH]
+        }
+
+    val lockedCategories: Flow<Set<String>> =
+        context.settingsDataStore.data.map { prefs ->
+            prefs[KEY_LOCKED_CATEGORIES]
+                ?.split("\u001f")
+                ?.filter { it.isNotEmpty() }
+                ?.toSet() ?: emptySet()
+        }
+
+    val lockedChannelIds: Flow<Set<Int>> =
+        context.settingsDataStore.data.map { prefs ->
+            prefs[KEY_LOCKED_CHANNELS]
+                ?.split(",")
+                ?.mapNotNull { it.trim().toIntOrNull() }
+                ?.toSet() ?: emptySet()
+        }
+
+    val recentSearches: Flow<List<String>> =
+        context.settingsDataStore.data.map { prefs ->
+            prefs[KEY_RECENT_SEARCHES]
+                ?.split("\u001f")
+                ?.filter { it.isNotEmpty() }
+                ?: emptyList()
+        }
+
     suspend fun setSourceEnabled(sourceId: Int, enabled: Boolean) {
         context.settingsDataStore.edit { prefs ->
             val current = prefs[KEY_DISABLED_SOURCES]
@@ -88,6 +207,75 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit { it[KEY_START_ON_BOOT] = enabled }
     }
 
+    suspend fun setClockFormat(format: ClockFormat) {
+        context.settingsDataStore.edit { it[KEY_CLOCK_FORMAT] = format.id }
+    }
+
+    suspend fun setAccent(accentId: String) {
+        context.settingsDataStore.edit {
+            it[KEY_ACCENT] = if (accentId == ACCENT_WHITE) ACCENT_WHITE else ACCENT_RED
+        }
+    }
+
+    suspend fun setAspectMode(mode: AspectMode) {
+        context.settingsDataStore.edit { it[KEY_ASPECT_MODE] = mode.id }
+    }
+
+    suspend fun setPlaybackSpeed(speed: Float) {
+        context.settingsDataStore.edit { it[KEY_PLAYBACK_SPEED] = speed }
+    }
+
+    suspend fun setDecoderFallback(enabled: Boolean) {
+        context.settingsDataStore.edit { it[KEY_DECODER_FALLBACK] = enabled }
+    }
+
+    suspend fun setGuideHoursAhead(hours: Int) {
+        context.settingsDataStore.edit {
+            it[KEY_GUIDE_HOURS_AHEAD] = hours.coerceIn(1, 24).toString()
+        }
+    }
+
+    suspend fun setMultiViewEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[KEY_MULTIVIEW_ENABLED] = enabled }
+    }
+
+    suspend fun setParentalPinHash(hash: String?) {
+        context.settingsDataStore.edit {
+            if (hash == null) it.remove(KEY_PARENTAL_PIN_HASH)
+            else it[KEY_PARENTAL_PIN_HASH] = hash
+        }
+    }
+
+    suspend fun setLockedCategories(categories: Set<String>) {
+        context.settingsDataStore.edit {
+            it[KEY_LOCKED_CATEGORIES] = categories.joinToString("\u001f")
+        }
+    }
+
+    suspend fun setLockedChannelIds(ids: Set<Int>) {
+        context.settingsDataStore.edit {
+            it[KEY_LOCKED_CHANNELS] = ids.sorted().joinToString(",")
+        }
+    }
+
+    suspend fun addRecentSearch(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[KEY_RECENT_SEARCHES]
+                ?.split("\u001f")
+                ?.filter { it.isNotEmpty() }
+                ?.toMutableList() ?: mutableListOf()
+            current.remove(clean)
+            current.add(0, clean)
+            prefs[KEY_RECENT_SEARCHES] = current.take(10).joinToString("\u001f")
+        }
+    }
+
+    suspend fun clearRecentSearches() {
+        context.settingsDataStore.edit { it.remove(KEY_RECENT_SEARCHES) }
+    }
+
     suspend fun recordApiFetch(result: String) {
         context.settingsDataStore.edit {
             it[KEY_API_LAST_FETCH] = System.currentTimeMillis()
@@ -98,4 +286,75 @@ class SettingsStore(private val context: Context) {
     /** Synchronous read for BootReceiver (runs before the UI exists). */
     suspend fun isStartOnBootEnabled(): Boolean =
         context.settingsDataStore.data.first()[KEY_START_ON_BOOT] ?: false
+
+    // ------------------------------------------------------- backup / restore
+
+    /**
+     * Snapshot of the settings the backup file carries. The parental PIN
+     * hash is deliberately NOT included (a restored PIN the user forgot
+     * would lock them out with no recovery except clearing app data),
+     * and playlist credentials are never in a backup either.
+     */
+    @kotlinx.serialization.Serializable
+    data class SettingsSnapshot(
+        val bufferProfile: String,
+        val startOnBoot: Boolean,
+        val disabledSourceIds: Set<Int>,
+        val clockFormat: String,
+        val accent: String,
+        val aspectMode: String,
+        val playbackSpeed: Float,
+        val decoderFallback: Boolean,
+        val guideHoursAhead: Int,
+        val multiViewEnabled: Boolean,
+        val lockedCategories: Set<String>,
+        val lockedChannelIds: Set<Int>
+    )
+
+    suspend fun snapshotSettings(): SettingsSnapshot {
+        val prefs = context.settingsDataStore.data.first()
+        return SettingsSnapshot(
+            bufferProfile = prefs[KEY_BUFFER_PROFILE] ?: BufferProfile.DEFAULT.id,
+            startOnBoot = prefs[KEY_START_ON_BOOT] ?: false,
+            disabledSourceIds = prefs[KEY_DISABLED_SOURCES]
+                ?.split(",")?.mapNotNull { it.trim().toIntOrNull() }?.toSet()
+                ?: emptySet(),
+            clockFormat = prefs[KEY_CLOCK_FORMAT] ?: ClockFormat.DEFAULT.id,
+            accent = prefs[KEY_ACCENT] ?: ACCENT_RED,
+            aspectMode = prefs[KEY_ASPECT_MODE] ?: AspectMode.DEFAULT.id,
+            playbackSpeed = prefs[KEY_PLAYBACK_SPEED] ?: 1.0f,
+            decoderFallback = prefs[KEY_DECODER_FALLBACK] ?: true,
+            guideHoursAhead = prefs[KEY_GUIDE_HOURS_AHEAD]?.toIntOrNull() ?: 6,
+            multiViewEnabled = prefs[KEY_MULTIVIEW_ENABLED] ?: false,
+            lockedCategories = prefs[KEY_LOCKED_CATEGORIES]
+                ?.split("\u001f")?.filter { it.isNotEmpty() }?.toSet() ?: emptySet(),
+            lockedChannelIds = prefs[KEY_LOCKED_CHANNELS]
+                ?.split(",")?.mapNotNull { it.trim().toIntOrNull() }?.toSet()
+                ?: emptySet()
+        )
+    }
+
+    suspend fun restoreSettings(snapshot: SettingsSnapshot) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[KEY_BUFFER_PROFILE] = snapshot.bufferProfile
+            prefs[KEY_START_ON_BOOT] = snapshot.startOnBoot
+            prefs[KEY_DISABLED_SOURCES] = snapshot.disabledSourceIds.sorted().joinToString(",")
+            prefs[KEY_CLOCK_FORMAT] = snapshot.clockFormat
+            prefs[KEY_ACCENT] = snapshot.accent
+            prefs[KEY_ASPECT_MODE] = snapshot.aspectMode
+            prefs[KEY_PLAYBACK_SPEED] = snapshot.playbackSpeed
+            prefs[KEY_DECODER_FALLBACK] = snapshot.decoderFallback
+            prefs[KEY_GUIDE_HOURS_AHEAD] = snapshot.guideHoursAhead.toString()
+            prefs[KEY_MULTIVIEW_ENABLED] = snapshot.multiViewEnabled
+            prefs[KEY_LOCKED_CATEGORIES] = snapshot.lockedCategories.joinToString("\u001f")
+            prefs[KEY_LOCKED_CHANNELS] = snapshot.lockedChannelIds.sorted().joinToString(",")
+        }
+    }
+}
+
+/** SHA-256 hex of a parental PIN (on-device only, never sent anywhere). */
+fun hashPin(pin: String): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    val bytes = digest.digest(pin.toByteArray(Charsets.UTF_8))
+    return bytes.joinToString("") { "%02x".format(it) }
 }

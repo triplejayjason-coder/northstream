@@ -23,7 +23,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -33,39 +32,39 @@ import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import ca.goattees.northstream.data.DiagnosticEntry
-import ca.goattees.northstream.data.SourceInfo
-import ca.goattees.northstream.playback.BufferProfile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** One entry in the settings hub list. */
+data class SettingsSection(val id: String, val title: String, val summary: String)
+
+/** All settings sections (v0.4.0, TiviMate-style). Recording, catch-up,
+ * VOD and series are NOT here — they are gated later phases and get no
+ * menu entries, no fakes, no placeholders. */
+val SETTINGS_SECTIONS = listOf(
+    SettingsSection("appearance", "Appearance", "Theme, accent and clock format"),
+    SettingsSection("playback", "Playback", "Audio and subtitles, aspect ratio, speed, buffer profile, decoder fallback"),
+    SettingsSection("guide", "TV Guide", "Guide options and refresh"),
+    SettingsSection("playlists", "Playlists", "Your own playlists and subscriptions, on this device only"),
+    SettingsSection("channels", "Channel management", "Favorites, hiding, renaming, order and locks"),
+    SettingsSection("sources", "Sources", "Which services' channels are shown"),
+    SettingsSection("parental", "Parental controls", "PIN lock for channels and categories"),
+    SettingsSection("vpn", "VPN & network", "VPN connection status (status only)"),
+    SettingsSection("startup", "Startup", "Start North Streams automatically at device startup"),
+    SettingsSection("backup", "Backup & restore", "Save settings and favorites to one file, restore them back"),
+    SettingsSection("updates", "Updates", "Check for, download and install app updates"),
+    SettingsSection("about", "About", "Version and credits"),
+    SettingsSection("diagnostics", "Diagnostics", "Playback stability log")
+)
+
 /**
- * Settings screen (DataStore-backed):
- * - Playback: buffer profile (Balanced / Stability / Low Latency).
- * - Startup: "Start NorthStream automatically at device startup"
- *   (default Off; Phase 6 feature, foundation only here).
- * - Sources (Phase 3): enabled/approved sources from the backend, each
- *   switchable on or off. Disabling a source hides its channels from
- *   Home; it deletes nothing, and a stream still needs its own approval
- *   before it can play.
- * - API status: last fetch result + time.
- * - Diagnostics viewer entry point.
+ * Settings hub (v0.4.0): a TiviMate-style section list. Each row opens
+ * its own screen; the hub itself holds no settings.
  */
 @Composable
 fun SettingsScreen(
-    bufferProfile: BufferProfile,
-    startOnBoot: Boolean,
-    apiLastResult: String,
-    apiLastFetchText: String,
-    appVersionText: String,
-    backendVersionText: String,
-    sources: List<SourceInfo>,
-    sourcesStatus: String,
-    disabledSourceIds: Set<Int>,
-    onToggleSource: (SourceInfo, Boolean) -> Unit,
-    onSelectBufferProfile: (BufferProfile) -> Unit,
-    onToggleStartOnBoot: (Boolean) -> Unit,
-    onOpenDiagnostics: () -> Unit,
+    onOpenSection: (String) -> Unit,
     onBack: () -> Unit
 ) {
     val firstFocus = remember { FocusRequester() }
@@ -74,7 +73,7 @@ fun SettingsScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0A0A))
+            .background(Goat.Background)
     ) {
         LazyColumn(
             modifier = Modifier
@@ -90,155 +89,44 @@ fun SettingsScreen(
                     Text(
                         text = "Settings",
                         style = MaterialTheme.typography.headlineLarge,
-                        color = Color.White
+                        color = Goat.Text
                     )
                     Button(onClick = onBack) { Text("Back") }
                 }
             }
-
-            item {
-                Text(
-                    text = "Playback — buffer profile",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White
-                )
-                Text(
-                    text = "Balanced is the default. Stability uses larger buffers and is " +
-                        "applied only if the device can sustain it, otherwise it falls " +
-                        "back to Balanced.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFFCCCCCC)
-                )
-            }
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    BufferProfile.entries.forEachIndexed { index, profile ->
-                        Button(
-                            onClick = { onSelectBufferProfile(profile) },
-                            modifier = if (index == 0) Modifier.focusRequester(firstFocus) else Modifier
-                        ) {
-                            Text(
-                                if (profile == bufferProfile) "● ${profile.label}" else profile.label
-                            )
-                        }
+            items(SETTINGS_SECTIONS) { section ->
+                Card(
+                    onClick = { onOpenSection(section.id) },
+                    shape = Goat.CardShape,
+                    colors = CardDefaults.colors(
+                        containerColor = Goat.Surface,
+                        contentColor = Goat.Text
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (section == SETTINGS_SECTIONS.first()) {
+                                Modifier.focusRequester(firstFocus)
+                            } else {
+                                Modifier
+                            }
+                        )
+                ) {
+                    Column(modifier = Modifier.padding(20.dp)) {
+                        Text(
+                            text = section.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontSize = 26.sp,
+                            color = Goat.Text
+                        )
+                        Text(
+                            text = section.summary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 18.sp,
+                            color = Goat.TextSecondary
+                        )
                     }
                 }
-            }
-
-            item {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Startup",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White
-                )
-                Text(
-                    text = "Start NorthStream automatically at device startup. " +
-                        "Fire TV OS may restrict automatic startup for third-party apps; " +
-                        "if it does not start, open NorthStream from your launcher.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFFCCCCCC)
-                )
-            }
-            item {
-                Button(onClick = { onToggleStartOnBoot(!startOnBoot) }) {
-                    Text(if (startOnBoot) "Start on boot: On" else "Start on boot: Off")
-                }
-            }
-
-            item {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Backend API",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White
-                )
-                Text(
-                    text = "Last fetch: $apiLastResult ($apiLastFetchText)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFFCCCCCC)
-                )
-                Text(
-                    text = "Backend version: $backendVersionText",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFFCCCCCC)
-                )
-            }
-
-            item {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Sources",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White
-                )
-                Text(
-                    text = "Only sources that are enabled and approved on the backend " +
-                        "are listed. Switching one off hides its channels from Home. " +
-                        "It deletes nothing, and a stream still needs its own " +
-                        "approval before it can play.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFFCCCCCC)
-                )
-            }
-            if (sources.isEmpty()) {
-                item {
-                    Text(
-                        text = sourcesStatus,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFFCCCCCC)
-                    )
-                }
-            } else {
-                items(sources) { source ->
-                    val enabled = source.id !in disabledSourceIds
-                    Card(onClick = {}) {
-                        Column(modifier = Modifier.padding(20.dp)) {
-                            Text(
-                                text = source.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Color.White
-                            )
-                            val detail = buildList {
-                                if (source.type.isNotEmpty()) add(source.type)
-                                source.attribution
-                                    ?.takeIf { it.isNotEmpty() }?.let { add(it) }
-                            }.joinToString(" · ")
-                            if (detail.isNotEmpty()) {
-                                Text(
-                                    text = detail,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = Color(0xFFCCCCCC)
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Button(onClick = { onToggleSource(source, !enabled) }) {
-                                Text(if (enabled) "Enabled — tap to disable" else "Disabled — tap to enable")
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Diagnostics",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White
-                )
-            }
-            item {
-                Button(onClick = onOpenDiagnostics) { Text("View diagnostics log") }
-            }
-
-            item {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "NorthStream $appVersionText",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFF888888)
-                )
             }
         }
     }
@@ -258,14 +146,14 @@ fun DiagnosticsScreen(
 
     fun shareLog() {
         val text = buildString {
-            append("NorthStream diagnostics log — ${entries.size} entries, newest first\n\n")
+            append("North Streams diagnostics log — ${entries.size} entries, newest first\n\n")
             entries.forEach { entry ->
                 append("${timeFormat.format(Date(entry.ts))}  ·  ${entry.type}\n${entry.message}\n\n")
             }
         }
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "NorthStream diagnostics log")
+            putExtra(Intent.EXTRA_SUBJECT, "North Streams diagnostics log")
             putExtra(Intent.EXTRA_TEXT, text)
         }
         try {
@@ -279,7 +167,7 @@ fun DiagnosticsScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0A0A))
+            .background(Goat.Background)
     ) {
         Column(
             modifier = Modifier
@@ -293,7 +181,7 @@ fun DiagnosticsScreen(
                 Text(
                     text = "Diagnostics",
                     style = MaterialTheme.typography.headlineLarge,
-                    color = Color.White
+                    color = Goat.Text
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     Button(onClick = ::shareLog) { Text("Share log") }
@@ -307,7 +195,7 @@ fun DiagnosticsScreen(
                     "retries and recovery actions. Kept on-device only, max ~200 entries.",
                 style = MaterialTheme.typography.bodyMedium,
                 fontSize = 18.sp,
-                color = Color(0xFFE0E0E0)
+                color = Goat.TextSecondary
             )
             if (shareFailed) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -315,7 +203,7 @@ fun DiagnosticsScreen(
                     text = "No app on this TV can share text — use photos of this screen instead.",
                     style = MaterialTheme.typography.bodyMedium,
                     fontSize = 18.sp,
-                    color = Color(0xFFE0E0E0)
+                    color = Goat.TextSecondary
                 )
             }
             Spacer(modifier = Modifier.height(16.dp))
@@ -324,16 +212,17 @@ fun DiagnosticsScreen(
                     text = "No diagnostics yet — play the test stream to generate entries.",
                     style = MaterialTheme.typography.bodyLarge,
                     fontSize = 18.sp,
-                    color = Color(0xFFE0E0E0)
+                    color = Goat.TextSecondary
                 )
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(entries) { entry ->
                         Card(
                             onClick = {},
+                            shape = Goat.CardShape,
                             colors = CardDefaults.colors(
-                                containerColor = Color(0xFF1A1A1A),
-                                contentColor = Color.White
+                                containerColor = Goat.Surface,
+                                contentColor = Goat.Text
                             )
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
@@ -341,13 +230,13 @@ fun DiagnosticsScreen(
                                     text = "${timeFormat.format(Date(entry.ts))}  ·  ${entry.type}",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontSize = 22.sp,
-                                    color = Color.White
+                                    color = Goat.Text
                                 )
                                 Text(
                                     text = entry.message,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontSize = 18.sp,
-                                    color = Color(0xFFE0E0E0)
+                                    color = Goat.TextSecondary
                                 )
                             }
                         }

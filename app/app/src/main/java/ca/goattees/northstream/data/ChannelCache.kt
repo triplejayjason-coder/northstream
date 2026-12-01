@@ -38,13 +38,15 @@ class ChannelCache(context: Context) :
 
     companion object {
         const val DATABASE_NAME = "northstream.db"
-        const val DATABASE_VERSION = 3
+        const val DATABASE_VERSION = 4
         const val MAX_DIAGNOSTIC_ENTRIES = 200
 
         private const val TABLE_CHANNELS = "channels"
         private const val TABLE_DIAGNOSTICS = "diagnostics"
         private const val TABLE_PREFS = "channel_prefs"
         private const val TABLE_EPG = "epg_programmes"
+        private const val TABLE_PLAYLISTS = "user_playlists"
+        private const val TABLE_PLAYLIST_CHANNELS = "playlist_channels"
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -53,6 +55,7 @@ class ChannelCache(context: Context) :
         createChannels(db)
         createPrefs(db)
         createEpg(db)
+        createPlaylists(db)
         db.execSQL(
             """CREATE TABLE $TABLE_DIAGNOSTICS (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -76,6 +79,11 @@ class ChannelCache(context: Context) :
             // v3 adds the Phase 5 EPG cache only. Channels, prefs and
             // diagnostics are preserved untouched.
             createEpg(db)
+        }
+        if (oldVersion < 4) {
+            // v4 adds user playlists (v0.4.0, TiviMate model). Everything
+            // else is preserved untouched.
+            createPlaylists(db)
         }
     }
 
@@ -401,6 +409,218 @@ class ChannelCache(context: Context) :
             db.insertWithOnConflict(
                 TABLE_PREFS, null, insertValues, SQLiteDatabase.CONFLICT_IGNORE
             )
+        }
+    }
+
+    /**
+     * User playlists (v0.4.0, TiviMate model): entered ON THE DEVICE and
+     * stored here only — playlist data and credentials NEVER go to the
+     * shared backend. The Xtream password lives in this table, on-device
+     * only; it is never logged and never included in a backup export.
+     * Playlist channels are stored as JSON rows; the app rebuilds them
+     * into Channel objects with negative ids at load time.
+     */
+    private fun createPlaylists(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS $TABLE_PLAYLISTS (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                url TEXT NOT NULL,
+                username TEXT,
+                password TEXT,
+                channel_count INTEGER NOT NULL DEFAULT 0,
+                last_refresh_ms INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT
+            )"""
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS $TABLE_PLAYLIST_CHANNELS (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                playlist_id INTEGER NOT NULL,
+                sort_index INTEGER NOT NULL,
+                json TEXT NOT NULL
+            )"""
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_playlist_channels_playlist " +
+                "ON $TABLE_PLAYLIST_CHANNELS (playlist_id, sort_index)"
+        )
+    }
+
+    /** Insert a user playlist; returns its row id. */
+    fun addPlaylist(
+        name: String,
+        kind: String,
+        url: String,
+        username: String?,
+        password: String?
+    ): Long {
+        val values = ContentValues().apply {
+            put("name", name)
+            put("kind", kind)
+            put("url", url)
+            put("username", username)
+            put("password", password)
+        }
+        return writableDatabase.insert(TABLE_PLAYLISTS, null, values)
+    }
+
+    /** All user playlists (passwords NOT included — see getPlaylistPassword). */
+    fun getPlaylists(): List<UserPlaylist> {
+        val out = mutableListOf<UserPlaylist>()
+        readableDatabase.query(
+            TABLE_PLAYLISTS, null, null, null, null, null, "id ASC"
+        ).use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow("id")
+            val nameCol = cursor.getColumnIndexOrThrow("name")
+            val kindCol = cursor.getColumnIndexOrThrow("kind")
+            val urlCol = cursor.getColumnIndexOrThrow("url")
+            val userCol = cursor.getColumnIndexOrThrow("username")
+            val countCol = cursor.getColumnIndexOrThrow("channel_count")
+            val refreshCol = cursor.getColumnIndexOrThrow("last_refresh_ms")
+            val errCol = cursor.getColumnIndexOrThrow("last_error")
+            while (cursor.moveToNext()) {
+                out += UserPlaylist(
+                    id = cursor.getInt(idCol),
+                    name = cursor.getString(nameCol) ?: "",
+                    kind = cursor.getString(kindCol) ?: "m3u",
+                    url = cursor.getString(urlCol) ?: "",
+                    username = cursor.getString(userCol),
+                    channelCount = cursor.getInt(countCol),
+                    lastRefreshMs = cursor.getLong(refreshCol),
+                    lastError = cursor.getString(errCol)
+                )
+            }
+        }
+        return out
+    }
+
+    /** The stored Xtream password for one playlist (on-device only). */
+    fun getPlaylistPassword(playlistId: Int): String? {
+        readableDatabase.query(
+            TABLE_PLAYLISTS, arrayOf("password"), "id = ?",
+            arrayOf(playlistId.toString()), null, null, null
+        ).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }
+
+    fun updatePlaylistMeta(
+        playlistId: Int,
+        channelCount: Int,
+        lastRefreshMs: Long,
+        lastError: String?
+    ) {
+        val values = ContentValues().apply {
+            put("channel_count", channelCount)
+            put("last_refresh_ms", lastRefreshMs)
+            put("last_error", lastError)
+        }
+        writableDatabase.update(
+            TABLE_PLAYLISTS, values, "id = ?", arrayOf(playlistId.toString())
+        )
+    }
+
+    fun deletePlaylist(playlistId: Int) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(
+                TABLE_PLAYLIST_CHANNELS, "playlist_id = ?",
+                arrayOf(playlistId.toString())
+            )
+            db.delete(TABLE_PLAYLISTS, "id = ?", arrayOf(playlistId.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Replace a playlist's channels wholesale (one refresh = one replace). */
+    fun replacePlaylistChannels(playlistId: Int, channels: List<PlaylistChannel>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(
+                TABLE_PLAYLIST_CHANNELS, "playlist_id = ?",
+                arrayOf(playlistId.toString())
+            )
+            channels.forEachIndexed { index, channel ->
+                val values = ContentValues().apply {
+                    put("playlist_id", playlistId)
+                    put("sort_index", index)
+                    put("json", json.encodeToString(channel))
+                }
+                db.insert(TABLE_PLAYLIST_CHANNELS, null, values)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** One playlist's channels, in playlist order. */
+    fun getPlaylistChannels(playlistId: Int): List<PlaylistChannel> {
+        val out = mutableListOf<PlaylistChannel>()
+        readableDatabase.query(
+            TABLE_PLAYLIST_CHANNELS, arrayOf("json"), "playlist_id = ?",
+            arrayOf(playlistId.toString()), null, null, "sort_index ASC"
+        ).use { cursor ->
+            val jsonCol = cursor.getColumnIndexOrThrow("json")
+            while (cursor.moveToNext()) {
+                runCatching {
+                    json.decodeFromString<PlaylistChannel>(cursor.getString(jsonCol))
+                }.getOrNull()?.let { out += it }
+            }
+        }
+        return out
+    }
+
+    /** Every playlist's channels, keyed by playlist id. */
+    fun getAllPlaylistChannels(): Map<Int, List<PlaylistChannel>> {
+        val out = mutableMapOf<Int, MutableList<PlaylistChannel>>()
+        readableDatabase.query(
+            TABLE_PLAYLIST_CHANNELS, arrayOf("playlist_id", "json"),
+            null, null, null, null, "playlist_id ASC, sort_index ASC"
+        ).use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow("playlist_id")
+            val jsonCol = cursor.getColumnIndexOrThrow("json")
+            while (cursor.moveToNext()) {
+                runCatching {
+                    json.decodeFromString<PlaylistChannel>(cursor.getString(jsonCol))
+                }.getOrNull()?.let { channel ->
+                    out.getOrPut(cursor.getInt(idCol)) { mutableListOf() } += channel
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Restore channel prefs from a backup file (insert-or-replace per
+     * row). Prefs for channels no longer in the catalogue are kept —
+     * they apply again if the channel returns.
+     */
+    fun replaceChannelPrefs(prefs: List<ChannelPrefs>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (pref in prefs) {
+                val values = ContentValues().apply {
+                    put("channel_id", pref.channelId)
+                    put("favorite", if (pref.favorite) 1 else 0)
+                    put("hidden", if (pref.hidden) 1 else 0)
+                    put("display_name", pref.displayName)
+                    put("sort_order", pref.sortOrder)
+                }
+                db.insertWithOnConflict(
+                    TABLE_PREFS, null, values, SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
 

@@ -48,6 +48,7 @@ import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import ca.goattees.northstream.data.Channel
+import ca.goattees.northstream.data.ClockFormat
 import ca.goattees.northstream.data.GuideChannel
 import ca.goattees.northstream.data.GuideProgramme
 import kotlinx.coroutines.delay
@@ -84,13 +85,19 @@ fun GuideScreen(
     displayName: (Channel) -> String,
     isFavorite: (Channel) -> Boolean,
     guideStatus: String?,
+    clockFormat: ClockFormat,
     onPlayChannel: (Channel) -> Unit,
     onOpenChannelList: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onManageChannels: () -> Unit
 ) {
-    val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val timeFormat = remember(clockFormat) {
+        SimpleDateFormat(
+            if (clockFormat == ClockFormat.HOUR_12) "h:mm a" else "HH:mm",
+            Locale.getDefault()
+        )
+    }
     val density = LocalDensity.current
 
     // Clock that ticks so the now-line and now/next titles stay current.
@@ -324,7 +331,7 @@ fun GuideScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "NorthStream — TV Guide",
+                    text = "North Streams — TV Guide",
                     style = MaterialTheme.typography.headlineLarge,
                     color = Color.White
                 )
@@ -437,6 +444,7 @@ fun GuideScreen(
                             // Left: initials tile + name + now/next.
                             Card(
                                 onClick = { onPlayChannel(channel) },
+                                shape = Goat.CardShape,
                                 colors = CardDefaults.colors(
                                     containerColor = if (isFocusedChannel) {
                                         Color(0xFF2A2A2A)
@@ -554,6 +562,7 @@ fun GuideScreen(
                                             isFocusedChannel && progIdx == focusedProgIdx
                                         Card(
                                             onClick = { onPlayChannel(channel) },
+                                            shape = Goat.CardShape,
                                             colors = CardDefaults.colors(
                                                 containerColor = when {
                                                     isFocusedProg -> Color(0xFF3A3A3A)

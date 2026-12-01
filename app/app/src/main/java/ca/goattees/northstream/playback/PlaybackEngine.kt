@@ -6,17 +6,21 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.view.SurfaceView
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import ca.goattees.northstream.data.AspectMode
 import ca.goattees.northstream.data.ChannelCache
 import ca.goattees.northstream.data.StreamInfo
 import kotlinx.coroutines.CoroutineScope
@@ -67,6 +71,22 @@ data class PlaybackUiState(
     val bitrateKbps: Long = 0,
     val positionMs: Long = 0,
     val durationMs: Long = 0
+)
+
+/** One selectable audio/subtitle track from the current stream. */
+data class TrackOption(
+    val rendererIndex: Int,
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val label: String
+)
+
+/** The audio/subtitle tracks the current stream actually provides. */
+data class TrackLists(
+    val audio: List<TrackOption> = emptyList(),
+    val selectedAudio: TrackOption? = null,
+    val subtitles: List<TrackOption> = emptyList(),
+    val selectedSubtitle: TrackOption? = null
 )
 
 class PlaybackEngine(
@@ -356,6 +376,164 @@ class PlaybackEngine(
         player?.play()
     }
 
+    /** Playback speed (player menu). 1.0 is normal; live streams may
+     * ignore speeds other than 1.0 — that is the player's behaviour,
+     * not a setting the app can force. */
+    fun setPlaybackSpeed(speed: Float) {
+        player?.setPlaybackSpeed(speed.coerceIn(0.25f, 2.0f))
+    }
+
+    /** Aspect mode (player menu): Fit shows the whole picture, Fill
+     * crops to fill the screen. */
+    fun setAspectMode(mode: AspectMode) {
+        player?.videoScalingMode = when (mode) {
+            AspectMode.FIT -> C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+            AspectMode.FILL -> C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+        }
+    }
+
+    /** Mute/unmute this engine (MultiView: only the focused stream
+     * has audio). */
+    fun setVolume(volume: Float) {
+        player?.volume = volume.coerceIn(0f, 1f)
+    }
+
+    /**
+     * Decoder fallback (Settings → Playback): allow a software decoder
+     * when hardware decoding fails. This is the only decode preference
+     * ExoPlayer can actually honour in this build (no extension
+     * decoders are shipped), so it is presented as exactly that.
+     * Applied at player build; a live player is rebuilt preserving
+     * URL + position, like the buffer profile change.
+     */
+    var decoderFallback: Boolean = true
+        private set
+
+    fun applyDecoderFallback(enabled: Boolean) {
+        if (enabled == decoderFallback) return
+        decoderFallback = enabled
+        val url = currentUrl ?: return
+        val position = player?.currentPosition ?: 0L
+        val wasPlaying = player?.isPlaying == true
+        rebuildPlayer()
+        player?.setMediaSource(buildMediaSource(url))
+        player?.prepare()
+        if (position > 0) player?.seekTo(position)
+        if (wasPlaying) player?.play()
+        log(
+            "decoder",
+            "Decoder fallback ${if (enabled) "enabled" else "disabled"} " +
+                "(software fallback ${if (enabled) "allowed" else "not allowed"} " +
+                "when hardware decoding fails)"
+        )
+    }
+
+    // ------------------------------------------------------- track selection
+
+    /**
+     * The audio/subtitle tracks the current stream actually provides,
+     * from the track selector's mapped info. Empty lists mean the
+     * stream carries no such tracks — the player menu then says so
+     * instead of offering choices that do nothing.
+     */
+    fun currentTracks(): TrackLists {
+        val selector = trackSelector ?: return TrackLists()
+        val mapped = selector.currentMappedTrackInfo ?: return TrackLists()
+        val audio = mutableListOf<TrackOption>()
+        val subtitles = mutableListOf<TrackOption>()
+        var selectedAudio: TrackOption? = null
+        var selectedSubtitle: TrackOption? = null
+        for (renderer in 0 until mapped.rendererCount) {
+            val type = mapped.getRendererType(renderer)
+            if (type != C.TRACK_TYPE_AUDIO && type != C.TRACK_TYPE_TEXT) continue
+            val groups = mapped.getTrackGroups(renderer)
+            val isDisabled = selector.parameters.getRendererDisabled(renderer)
+            for (groupIndex in 0 until groups.length) {
+                val group = groups.get(groupIndex)
+                for (trackIndex in 0 until group.length) {
+                    val format = group.getFormat(trackIndex)
+                    val label = listOfNotNull(
+                        format.label,
+                        format.language?.takeIf { it.isNotBlank() },
+                        format.sampleMimeType
+                    ).joinToString(" · ").ifEmpty { "Track ${trackIndex + 1}" }
+                    val option = TrackOption(renderer, groupIndex, trackIndex, label)
+                    when (type) {
+                        C.TRACK_TYPE_AUDIO -> {
+                            audio += option
+                            if (!isDisabled &&
+                                selector.parameters.getSelectionOverride(renderer, groups)
+                                    ?.let { it.trackIndices.contains(trackIndex) } == true
+                            ) selectedAudio = option
+                        }
+                        C.TRACK_TYPE_TEXT -> {
+                            subtitles += option
+                            if (!isDisabled &&
+                                selector.parameters.getSelectionOverride(renderer, groups)
+                                    ?.let { it.trackIndices.contains(trackIndex) } == true
+                            ) selectedSubtitle = option
+                        }
+                    }
+                }
+            }
+            // No explicit override: ExoPlayer picked the default track.
+            if (type == C.TRACK_TYPE_AUDIO && selectedAudio == null && audio.isNotEmpty()) {
+                selectedAudio = audio.first()
+            }
+        }
+        return TrackLists(audio, selectedAudio, subtitles, selectedSubtitle)
+    }
+
+    /** Select an audio track (null = leave the player's default). */
+    fun selectAudioTrack(option: TrackOption?) {
+        val selector = trackSelector ?: return
+        val mapped = selector.currentMappedTrackInfo ?: return
+        val params = selector.parameters.buildUpon()
+        if (option == null) {
+            for (renderer in 0 until mapped.rendererCount) {
+                if (mapped.getRendererType(renderer) == C.TRACK_TYPE_AUDIO) {
+                    params.clearSelectionOverrides(renderer)
+                    params.setRendererDisabled(renderer, false)
+                }
+            }
+            selector.parameters = params.build()
+            return
+        }
+        val groups = mapped.getTrackGroups(option.rendererIndex)
+        params.setRendererDisabled(option.rendererIndex, false)
+        params.setSelectionOverride(
+            option.rendererIndex,
+            groups,
+            TrackSelectionOverride(groups.get(option.groupIndex), option.trackIndex)
+        )
+        selector.parameters = params.build()
+    }
+
+    /** Select a subtitle track (null = subtitles off). */
+    fun selectSubtitleTrack(option: TrackOption?) {
+        val selector = trackSelector ?: return
+        val mapped = selector.currentMappedTrackInfo ?: return
+        val params = selector.parameters.buildUpon()
+        if (option == null) {
+            // Find the text renderer and disable it.
+            for (renderer in 0 until mapped.rendererCount) {
+                if (mapped.getRendererType(renderer) == C.TRACK_TYPE_TEXT) {
+                    params.setRendererDisabled(renderer, true)
+                }
+            }
+            selector.parameters = params.build()
+            return
+        }
+        val groups = mapped.getTrackGroups(option.rendererIndex)
+        params.setRendererDisabled(option.rendererIndex, false)
+        params.setSelectionOverride(
+            option.rendererIndex,
+            groups,
+            TrackSelectionOverride(groups.get(option.groupIndex), option.trackIndex)
+        )
+        selector.parameters = params.build()
+    }
+
     fun stop() {
         retryPolicy.retriesAllowed = false
         stopWatchdog()
@@ -465,6 +643,10 @@ class PlaybackEngine(
         val exo = ExoPlayer.Builder(context)
             .setTrackSelector(selector)
             .setBandwidthMeter(meter)
+            .setRenderersFactory(
+                DefaultRenderersFactory(context)
+                    .setEnableDecoderFallback(decoderFallback)
+            )
             .setLoadControl(resolvedProfile.buildLoadControl())
             .setMediaSourceFactory(factory)
             .build()
