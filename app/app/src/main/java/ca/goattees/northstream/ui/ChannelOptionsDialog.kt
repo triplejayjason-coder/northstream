@@ -122,6 +122,13 @@ fun Modifier.onLongPressEnter(onLongPress: () -> Unit): Modifier = composed {
  * Both are offered only when the data says they apply — no catch-up
  * data means no watch-from-start item at all.
  *
+ * Recording actions (v0.6.0, same condition): "Record this programme"
+ * (starts now for a live programme, schedules a future one) and
+ * "Record series" (every future showing of this title on this
+ * channel, within the guide). Both are offered only for live TV
+ * channels; the recording itself refuses encrypted or non-HLS streams
+ * honestly when it starts.
+ *
  * Every action writes through MainActivity's existing plumbing
  * (toggleFavorite / moveFavorite / renameChannel), which writes the
  * on-device cache first — nothing here is held only in memory, so
@@ -152,7 +159,15 @@ fun ChannelOptionsDialog(
     hasReminder: Boolean = false,
     canWatchFromStart: Boolean = false,
     onSetReminder: (() -> Unit)? = null,
-    onWatchFromStart: (() -> Unit)? = null
+    onWatchFromStart: (() -> Unit)? = null,
+    // Recording (v0.6.0): only when opened from a guide programme.
+    canRecordProgramme: Boolean = false,
+    programmeIsLive: Boolean = false,
+    hasScheduledRecording: Boolean = false,
+    canRecordSeries: Boolean = false,
+    hasSeriesSubscription: Boolean = false,
+    onRecordProgramme: (() -> Unit)? = null,
+    onRecordSeries: (() -> Unit)? = null
 ) {
     val canMoveUp = isFavorite && favIndex > 0
     val canMoveDown = isFavorite && favIndex >= 0 && favIndex < favCount - 1
@@ -162,7 +177,9 @@ fun ChannelOptionsDialog(
     // the channel actions never move.
     val menuItems = remember(
         isFavorite, canMoveUp, canMoveDown, canSetReminder, hasReminder,
-        canWatchFromStart, programmeTitle
+        canWatchFromStart, programmeTitle, canRecordProgramme,
+        programmeIsLive, hasScheduledRecording, canRecordSeries,
+        hasSeriesSubscription
     ) {
         buildList {
             add(
@@ -213,6 +230,36 @@ fun ChannelOptionsDialog(
                         label = "Watch from start (catch-up)",
                         enabled = true,
                         action = { onWatchFromStart?.invoke() }
+                    )
+                )
+            }
+            if (canRecordProgramme) {
+                add(
+                    DialogMenuItem(
+                        id = "record",
+                        label = if (hasScheduledRecording) {
+                            "Recording scheduled ✓"
+                        } else if (programmeIsLive) {
+                            "● Record now (stops at programme end)"
+                        } else {
+                            "Record this programme"
+                        },
+                        enabled = !hasScheduledRecording,
+                        action = { onRecordProgramme?.invoke() }
+                    )
+                )
+            }
+            if (canRecordSeries) {
+                add(
+                    DialogMenuItem(
+                        id = "record-series",
+                        label = if (hasSeriesSubscription) {
+                            "Series recording on ✓"
+                        } else {
+                            "Record series — every showing"
+                        },
+                        enabled = !hasSeriesSubscription,
+                        action = { onRecordSeries?.invoke() }
                     )
                 )
             }

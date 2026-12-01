@@ -218,6 +218,138 @@ data class ArchiveMovie(
     val year: String? = null
 )
 
+/**
+ * One episode of a series, as grouped from Archive titles (v0.6.0).
+ * The grouping comes ONLY from explicit season/episode markers in the
+ * uploader-written title (see ArchiveClient.groupSeriesEpisodes) —
+ * "S01E03", "Season 1 Episode 3", "Ep03". `season` is null when the
+ * title gives an episode number but no season ("Ep03" alone). The
+ * episode title is the text after the marker, or "Episode N" when
+ * there is none. Nothing here is invented: a title with no marker is
+ * never placed in a series.
+ */
+data class ArchiveEpisode(
+    val movie: ArchiveMovie,
+    val season: Int?,
+    val episode: Int,
+    val episodeTitle: String
+) {
+    /** "S1 E3", or "E3" when the season is unknown. */
+    val label: String get() =
+        if (season != null) "S$season E$episode" else "E$episode"
+}
+
+/**
+ * One series as grouped from an Archive search (v0.6.0): episodes that
+ * share a normalized series name, from the titles the Archive
+ * actually returned for this search (up to one page — a series with
+ * more episodes than the page holds is labelled as partial, never
+ * completed by guessing).
+ */
+data class ArchiveSeriesGroup(
+    val key: String,
+    val name: String,
+    val episodes: List<ArchiveEpisode>
+) {
+    val episodeCount: Int get() = episodes.size
+    val seasonCount: Int get() = episodes.map { it.season }.distinct().size
+    /** Seasons in order; null (unknown season) sorts last. */
+    val seasons: List<Int?> get() =
+        episodes.map { it.season }.distinct()
+            .sortedWith(compareBy<Int?> { it == null }.thenBy { it })
+    fun episodesForSeason(season: Int?): List<ArchiveEpisode> =
+        episodes.filter { it.season == season }.sortedBy { it.episode }
+}
+
+/** Result of one Archive series search (v0.6.0). */
+data class SeriesSearchResult(
+    val groups: List<ArchiveSeriesGroup>,
+    /** Titles with no season/episode marker — playable singles, never
+     * forced into a series. */
+    val ungrouped: List<ArchiveMovie>,
+    /** Total items the Archive matched for this search (may exceed the
+     * page returned — the list is then partial). */
+    val totalFound: Int,
+    /** True when totalFound exceeds the page, so more episodes may exist. */
+    val partial: Boolean
+)
+
+/**
+ * Continue-watching position for one VOD title (v0.6.0): the Archive
+ * identifier of a film or a series episode, where playback stopped,
+ * and the title's duration when known. A position under 10 s or within
+ * 30 s of the end is not kept (the title counts as unwatched /
+ * finished). Stored on-device only.
+ */
+data class VodPosition(
+    val identifier: String,
+    val positionMs: Long,
+    val durationMs: Long,
+    val updatedMs: Long
+)
+
+/**
+ * One completed / in-progress recording (v0.6.0, DVR — app-side only,
+ * plan §12 follow-on). The recording is a folder of HLS segments plus
+ * a local playlist written as the segments arrive; nothing is
+ * transcoded (there is no FFmpeg in this project) and nothing is
+ * uploaded anywhere. Status values: "recording", "complete",
+ * "stopped" (ended early — app backgrounded, storage full, limit
+ * reached), "failed".
+ */
+data class Recording(
+    val id: Int = 0,
+    val channelId: Int = 0,
+    val channelName: String = "",
+    val programmeTitle: String? = null,
+    val startedMs: Long = 0,
+    val endedMs: Long = 0,
+    val status: String = "recording",
+    val fileDir: String = "",
+    val playlistName: String = "recording.m3u8",
+    val sizeBytes: Long = 0,
+    val durationMs: Long = 0,
+    val reason: String? = null
+)
+
+/**
+ * One scheduled recording (v0.6.0): a programme to record, set from
+ * the guide. Status values: "scheduled", "recording", "done",
+ * "missed" (the app was closed for the whole programme — Fire TV
+ * background limits mean a recording can only start while North
+ * Streams is open), "cancelled", "failed". `seriesKey` links the
+ * recordings a series subscription created.
+ */
+data class ScheduledRecording(
+    val id: Int = 0,
+    val channelId: Int = 0,
+    val channelName: String = "",
+    val programmeTitle: String = "",
+    val startMs: Long = 0,
+    val stopMs: Long = 0,
+    val seriesKey: String? = null,
+    val status: String = "scheduled",
+    val recordingId: Int? = null,
+    val reason: String? = null
+)
+
+/**
+ * One series recording subscription (v0.6.0): "record every future
+ * showing of this title on this channel". Matching is exact on the
+ * normalized programme title, within the guide the app has fetched —
+ * showings beyond the guide window are not known yet and are picked
+ * up when the guide refreshes. The subscription itself never invents
+ * a programme.
+ */
+data class SeriesSubscription(
+    val id: Int = 0,
+    val channelId: Int = 0,
+    val channelName: String = "",
+    val titleKey: String = "",
+    val titleDisplay: String = "",
+    val createdMs: Long = 0
+)
+
 /** A playable file inside one Archive item (metadata API). */
 data class ArchiveMovieFile(
     val name: String = "",

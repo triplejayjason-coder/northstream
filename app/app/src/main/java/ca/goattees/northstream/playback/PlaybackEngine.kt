@@ -170,6 +170,30 @@ class PlaybackEngine(
     /** Current playback position — used by MainActivity to save/restore playback state. */
     val currentPositionMs: Long get() = player?.currentPosition ?: 0L
 
+    /** Current stream duration (0 when unknown / live) — used for VOD
+     * continue-watching (a position near the end counts as finished). */
+    val currentDurationMs: Long get() =
+        player?.duration?.takeIf { it > 0 } ?: 0L
+
+    /**
+     * How far behind the live edge the player is, ms — used by
+     * pause-live-TV to resume from the paused point in the time-shift
+     * buffer. Null when the player is not on a live stream (VOD,
+     * local playback) or the offset is unknown.
+     */
+    val currentLiveOffsetMs: Long? get() {
+        val offset = player?.currentLiveOffset ?: return null
+        return if (offset == C.TIME_UNSET) null else offset
+    }
+
+    /**
+     * True while the player is on a local file (a recording or the
+     * time-shift buffer). Local playback is never saved/restored
+     * across onStop — the Recordings screen is its entry point.
+     */
+    var isLocalPlayback: Boolean = false
+        private set
+
     /** Whether playback is currently running — used by MainActivity to save/restore playback state. */
     val isPlayingNow: Boolean get() = player?.isPlaying == true
 
@@ -339,18 +363,71 @@ class PlaybackEngine(
      * MP4 (MimeTypes.VIDEO_MP4), MPEG-TS catch-up (VIDEO_MP2T), or null
      * for the HLS default. The HLS default path is unchanged — this is
      * a separate entry point, not a change to play()/playChannel().
+     * [startPositionMs] resumes VOD from a saved continue-watching
+     * position (v0.6.0); 0 starts from the beginning.
      */
-    fun playUrl(url: String, mimeType: String? = null, label: String? = null) {
+    fun playUrl(
+        url: String,
+        mimeType: String? = null,
+        label: String? = null,
+        startPositionMs: Long = 0L
+    ) {
         if (url.isBlank()) return
-        playCandidates(listOf(StreamInfo(url = url)), label, mimeType)
+        playCandidates(listOf(StreamInfo(url = url)), label, mimeType, startPositionMs)
+    }
+
+    /**
+     * Play a local HLS playlist file (v0.6.0): a finished recording,
+     * or the time-shift buffer. The playlist and its segments are
+     * local files, so this uses a plain DefaultDataSource (file://)
+     * instead of the OkHttp factory the remote streams need — a
+     * separate builder, not a change to [buildMediaSource]. The
+     * anti-freeze watchdog, buffer profile and keep-screen-on
+     * handling all apply unchanged: it is the same player.
+     */
+    fun playLocalHls(file: java.io.File, label: String? = null, startPositionMs: Long = 0L) {
+        if (!file.exists()) return
+        isLocalPlayback = true
+        streamCandidates = listOf(
+            StreamInfo(url = android.net.Uri.fromFile(file).toString())
+        )
+        candidateIndex = 0
+        currentMimeType = MimeTypes.APPLICATION_M3U8
+        currentUrl = streamCandidates[0].url
+        currentReferrer = null
+        currentUserAgent = null
+        label?.takeIf { it.isNotEmpty() }?.let { currentLabel = it }
+        recreationsThisSession = 0
+        recoveryStepIndex = 0
+        recoveryInFlight = false
+        hasPlayedOnce = false
+        rebufferCount = 0
+        updateState {
+            it.copy(errorMessage = null, rebufferCount = 0, recoveryStep = null)
+        }
+        retryPolicy.retriesAllowed = true
+        ensurePlayer()
+        player?.setMediaSource(buildLocalMediaSource(file))
+        player?.prepare()
+        if (startPositionMs > 0) player?.seekTo(startPositionMs)
+        player?.play()
+        startWatchdog()
+        registerNetworkCallback()
+    }
+
+    /** Seek the current playback (VOD resume, time-shift resume). */
+    fun seekTo(positionMs: Long) {
+        player?.seekTo(positionMs.coerceAtLeast(0L))
     }
 
     private fun playCandidates(
         candidates: List<StreamInfo>,
         label: String?,
-        mimeType: String? = null
+        mimeType: String? = null,
+        startPositionMs: Long = 0L
     ) {
         if (candidates.isEmpty()) return
+        isLocalPlayback = false
         streamCandidates = candidates
         candidateIndex = 0
         currentMimeType = mimeType
@@ -365,13 +442,13 @@ class PlaybackEngine(
         }
         retryPolicy.retriesAllowed = true
         ensurePlayer()
-        playCandidate(0)
+        playCandidate(0, startPositionMs)
         startWatchdog()
         registerNetworkCallback()
     }
 
     /** Load one candidate (URL + its own headers) into the player. */
-    private fun playCandidate(index: Int) {
+    private fun playCandidate(index: Int, startPositionMs: Long = 0L) {
         val candidate = streamCandidates.getOrNull(index) ?: return
         candidateIndex = index
         currentUrl = candidate.url
@@ -381,6 +458,7 @@ class PlaybackEngine(
         recoveryInFlight = false
         player?.setMediaSource(buildMediaSource(candidate.url))
         player?.prepare()
+        if (startPositionMs > 0) player?.seekTo(startPositionMs)
         player?.play()
     }
 
@@ -589,6 +667,7 @@ class PlaybackEngine(
         candidateIndex = 0
         currentMimeType = null
         currentLabel = null
+        isLocalPlayback = false
         updateState { it.copy(isPlaying = false) }
     }
 
@@ -744,6 +823,26 @@ class PlaybackEngine(
 
     private fun BufferProfile.resolved(requested: BufferProfile): BufferProfile =
         BufferProfile.resolveRequested(requested, context)
+
+    /**
+     * MediaSource for a local HLS playlist file (v0.6.0, recordings /
+     * time-shift). DefaultDataSource handles file:// (and would handle
+     * http:// too, but it is only ever used for local files here).
+     * The retry policy is attached like every other factory, so
+     * recovery behaviour is unchanged.
+     */
+    private fun buildLocalMediaSource(file: java.io.File): MediaSource {
+        val dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(context)
+        val factory = DefaultMediaSourceFactory(context)
+            .setDataSourceFactory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(retryPolicy)
+        mediaSourceFactory = factory
+        val mediaItem = MediaItem.Builder()
+            .setUri(android.net.Uri.fromFile(file))
+            .setMimeType(MimeTypes.APPLICATION_M3U8)
+            .build()
+        return factory.createMediaSource(mediaItem)
+    }
 
     // ------------------------------------------------------------- watchdog
 

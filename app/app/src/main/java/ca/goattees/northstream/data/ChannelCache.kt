@@ -38,7 +38,7 @@ class ChannelCache(context: Context) :
 
     companion object {
         const val DATABASE_NAME = "northstream.db"
-        const val DATABASE_VERSION = 6
+        const val DATABASE_VERSION = 7
         const val MAX_DIAGNOSTIC_ENTRIES = 200
 
         private const val TABLE_CHANNELS = "channels"
@@ -48,6 +48,10 @@ class ChannelCache(context: Context) :
         private const val TABLE_PLAYLISTS = "user_playlists"
         private const val TABLE_PLAYLIST_CHANNELS = "playlist_channels"
         private const val TABLE_REMINDERS = "reminders"
+        private const val TABLE_RECORDINGS = "recordings"
+        private const val TABLE_SCHEDULED_RECORDINGS = "scheduled_recordings"
+        private const val TABLE_SERIES_SUBSCRIPTIONS = "series_subscriptions"
+        private const val TABLE_VOD_POSITIONS = "vod_positions"
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -58,6 +62,7 @@ class ChannelCache(context: Context) :
         createEpg(db)
         createPlaylists(db)
         createReminders(db)
+        createRecordings(db)
         db.execSQL(
             """CREATE TABLE $TABLE_DIAGNOSTICS (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -104,6 +109,11 @@ class ChannelCache(context: Context) :
             // v6 adds show reminders (v0.5.0). Everything else is
             // preserved untouched.
             createReminders(db)
+        }
+        if (oldVersion < 7) {
+            // v7 adds recording / DVR + VOD continue-watching (v0.6.0).
+            // Everything else is preserved untouched.
+            createRecordings(db)
         }
     }
 
@@ -496,6 +506,68 @@ class ChannelCache(context: Context) :
         )
     }
 
+    /**
+     * Recording / DVR + VOD continue-watching (v0.6.0). Recordings are
+     * folders of HLS segments plus a local playlist, written by the
+     * segment recorder — the database holds only the folder path and
+     * the recording's status, never the media itself.
+     */
+    private fun createRecordings(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS $TABLE_RECORDINGS (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel_id INTEGER NOT NULL,
+                channel_name TEXT NOT NULL,
+                programme_title TEXT,
+                started_ms INTEGER NOT NULL,
+                ended_ms INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL,
+                file_dir TEXT NOT NULL,
+                playlist_name TEXT NOT NULL DEFAULT 'recording.m3u8',
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                reason TEXT
+            )"""
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS $TABLE_SCHEDULED_RECORDINGS (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel_id INTEGER NOT NULL,
+                channel_name TEXT NOT NULL,
+                programme_title TEXT NOT NULL,
+                start_ms INTEGER NOT NULL,
+                stop_ms INTEGER NOT NULL,
+                series_key TEXT,
+                status TEXT NOT NULL DEFAULT 'scheduled',
+                recording_id INTEGER,
+                reason TEXT
+            )"""
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_sched_start " +
+                "ON $TABLE_SCHEDULED_RECORDINGS (start_ms)"
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS $TABLE_SERIES_SUBSCRIPTIONS (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel_id INTEGER NOT NULL,
+                channel_name TEXT NOT NULL,
+                title_key TEXT NOT NULL,
+                title_display TEXT NOT NULL,
+                created_ms INTEGER NOT NULL,
+                UNIQUE(channel_id, title_key)
+            )"""
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS $TABLE_VOD_POSITIONS (
+                identifier TEXT PRIMARY KEY,
+                position_ms INTEGER NOT NULL,
+                duration_ms INTEGER NOT NULL,
+                updated_ms INTEGER NOT NULL
+            )"""
+        )
+    }
+
     /** Insert a reminder; returns its row id. */
     fun addReminder(
         channelId: Int,
@@ -591,6 +663,324 @@ class ChannelCache(context: Context) :
         writableDatabase.delete(
             TABLE_REMINDERS, "id = ?", arrayOf(id.toString())
         )
+    }
+
+    // -------------------------------------------------------------- recordings
+
+    /** Insert a recording row (status "recording"); returns its row id. */
+    fun addRecording(
+        channelId: Int,
+        channelName: String,
+        programmeTitle: String?,
+        fileDir: String
+    ): Long {
+        val values = ContentValues().apply {
+            put("channel_id", channelId)
+            put("channel_name", channelName)
+            put("programme_title", programmeTitle)
+            put("started_ms", System.currentTimeMillis())
+            put("status", "recording")
+            put("file_dir", fileDir)
+        }
+        return writableDatabase.insert(TABLE_RECORDINGS, null, values)
+    }
+
+    /** Finalize a recording row when its capture ends. */
+    fun finishRecording(
+        id: Int,
+        status: String,
+        sizeBytes: Long,
+        durationMs: Long,
+        reason: String?
+    ) {
+        val values = ContentValues().apply {
+            put("ended_ms", System.currentTimeMillis())
+            put("status", status)
+            put("size_bytes", sizeBytes)
+            put("duration_ms", durationMs)
+            put("reason", reason)
+        }
+        writableDatabase.update(
+            TABLE_RECORDINGS, values, "id = ?", arrayOf(id.toString())
+        )
+    }
+
+    /** All recordings, newest first. */
+    fun getRecordings(): List<Recording> {
+        val out = mutableListOf<Recording>()
+        readableDatabase.query(
+            TABLE_RECORDINGS, null, null, null, null, null, "started_ms DESC"
+        ).use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow("id")
+            val chCol = cursor.getColumnIndexOrThrow("channel_id")
+            val nameCol = cursor.getColumnIndexOrThrow("channel_name")
+            val titleCol = cursor.getColumnIndexOrThrow("programme_title")
+            val startCol = cursor.getColumnIndexOrThrow("started_ms")
+            val endCol = cursor.getColumnIndexOrThrow("ended_ms")
+            val statusCol = cursor.getColumnIndexOrThrow("status")
+            val dirCol = cursor.getColumnIndexOrThrow("file_dir")
+            val listCol = cursor.getColumnIndexOrThrow("playlist_name")
+            val sizeCol = cursor.getColumnIndexOrThrow("size_bytes")
+            val durCol = cursor.getColumnIndexOrThrow("duration_ms")
+            val reasonCol = cursor.getColumnIndexOrThrow("reason")
+            while (cursor.moveToNext()) {
+                out += Recording(
+                    id = cursor.getInt(idCol),
+                    channelId = cursor.getInt(chCol),
+                    channelName = cursor.getString(nameCol) ?: "",
+                    programmeTitle = cursor.getString(titleCol),
+                    startedMs = cursor.getLong(startCol),
+                    endedMs = cursor.getLong(endCol),
+                    status = cursor.getString(statusCol) ?: "recording",
+                    fileDir = cursor.getString(dirCol) ?: "",
+                    playlistName = cursor.getString(listCol) ?: "recording.m3u8",
+                    sizeBytes = cursor.getLong(sizeCol),
+                    durationMs = cursor.getLong(durCol),
+                    reason = cursor.getString(reasonCol)
+                )
+            }
+        }
+        return out
+    }
+
+    fun getRecording(id: Int): Recording? =
+        getRecordings().firstOrNull { it.id == id }
+
+    fun deleteRecording(id: Int) {
+        writableDatabase.delete(
+            TABLE_RECORDINGS, "id = ?", arrayOf(id.toString())
+        )
+    }
+
+    /** Total bytes of finished recordings (for the storage display). */
+    fun recordingsSizeBytes(): Long {
+        readableDatabase.rawQuery(
+            "SELECT COALESCE(SUM(size_bytes), 0) FROM $TABLE_RECORDINGS",
+            null
+        ).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.getLong(0) else 0L
+        }
+    }
+
+    // ----------------------------------------------------- scheduled recordings
+
+    /** Insert a scheduled recording; returns its row id, or -1 when one
+     * already exists for this channel + programme start (no duplicates). */
+    fun addScheduledRecording(
+        channelId: Int,
+        channelName: String,
+        programmeTitle: String,
+        startMs: Long,
+        stopMs: Long,
+        seriesKey: String?
+    ): Long {
+        val existing = readableDatabase.rawQuery(
+            "SELECT 1 FROM $TABLE_SCHEDULED_RECORDINGS " +
+                "WHERE channel_id = ? AND start_ms = ? AND status IN " +
+                "('scheduled', 'recording')",
+            arrayOf(channelId.toString(), startMs.toString())
+        ).use { cursor -> cursor.count > 0 }
+        if (existing) return -1
+        val values = ContentValues().apply {
+            put("channel_id", channelId)
+            put("channel_name", channelName)
+            put("programme_title", programmeTitle)
+            put("start_ms", startMs)
+            put("stop_ms", stopMs)
+            put("series_key", seriesKey)
+            put("status", "scheduled")
+        }
+        return writableDatabase.insert(TABLE_SCHEDULED_RECORDINGS, null, values)
+    }
+
+    /** All scheduled recordings, soonest start first. */
+    fun getScheduledRecordings(): List<ScheduledRecording> {
+        val out = mutableListOf<ScheduledRecording>()
+        readableDatabase.query(
+            TABLE_SCHEDULED_RECORDINGS, null, null, null, null, null,
+            "start_ms ASC"
+        ).use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow("id")
+            val chCol = cursor.getColumnIndexOrThrow("channel_id")
+            val nameCol = cursor.getColumnIndexOrThrow("channel_name")
+            val titleCol = cursor.getColumnIndexOrThrow("programme_title")
+            val startCol = cursor.getColumnIndexOrThrow("start_ms")
+            val stopCol = cursor.getColumnIndexOrThrow("stop_ms")
+            val keyCol = cursor.getColumnIndexOrThrow("series_key")
+            val statusCol = cursor.getColumnIndexOrThrow("status")
+            val recCol = cursor.getColumnIndexOrThrow("recording_id")
+            val reasonCol = cursor.getColumnIndexOrThrow("reason")
+            while (cursor.moveToNext()) {
+                out += ScheduledRecording(
+                    id = cursor.getInt(idCol),
+                    channelId = cursor.getInt(chCol),
+                    channelName = cursor.getString(nameCol) ?: "",
+                    programmeTitle = cursor.getString(titleCol) ?: "",
+                    startMs = cursor.getLong(startCol),
+                    stopMs = cursor.getLong(stopCol),
+                    seriesKey = cursor.getString(keyCol),
+                    status = cursor.getString(statusCol) ?: "scheduled",
+                    recordingId = if (cursor.isNull(recCol)) null else cursor.getInt(recCol),
+                    reason = cursor.getString(reasonCol)
+                )
+            }
+        }
+        return out
+    }
+
+    /** Scheduled recordings whose start has arrived and whose programme
+     * has not ended yet — the ones the foreground poll may start. */
+    fun getDueScheduledRecordings(nowMs: Long): List<ScheduledRecording> =
+        getScheduledRecordings().filter {
+            it.status == "scheduled" && it.startMs <= nowMs && nowMs < it.stopMs
+        }
+
+    /** True when a live scheduled/recording row already covers this
+     * channel + programme start. */
+    fun hasScheduledRecording(channelId: Int, startMs: Long): Boolean {
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM $TABLE_SCHEDULED_RECORDINGS " +
+                "WHERE channel_id = ? AND start_ms = ? AND status IN " +
+                "('scheduled', 'recording')",
+            arrayOf(channelId.toString(), startMs.toString())
+        ).use { cursor -> return cursor.count > 0 }
+    }
+
+    fun markScheduledRecording(id: Int, status: String, reason: String? = null) {
+        val values = ContentValues().apply {
+            put("status", status)
+            put("reason", reason)
+        }
+        writableDatabase.update(
+            TABLE_SCHEDULED_RECORDINGS, values, "id = ?",
+            arrayOf(id.toString())
+        )
+    }
+
+    fun linkScheduledToRecording(scheduledId: Int, recordingId: Int) {
+        val values = ContentValues().apply {
+            put("status", "recording")
+            put("recording_id", recordingId)
+        }
+        writableDatabase.update(
+            TABLE_SCHEDULED_RECORDINGS, values, "id = ?",
+            arrayOf(scheduledId.toString())
+        )
+    }
+
+    fun deleteScheduledRecording(id: Int) {
+        writableDatabase.delete(
+            TABLE_SCHEDULED_RECORDINGS, "id = ?", arrayOf(id.toString())
+        )
+    }
+
+    // ----------------------------------------------------- series subscriptions
+
+    /** Insert a series subscription; returns its row id, or -1 when
+     * this channel + title is already subscribed. */
+    fun addSeriesSubscription(
+        channelId: Int,
+        channelName: String,
+        titleKey: String,
+        titleDisplay: String
+    ): Long {
+        val values = ContentValues().apply {
+            put("channel_id", channelId)
+            put("channel_name", channelName)
+            put("title_key", titleKey)
+            put("title_display", titleDisplay)
+            put("created_ms", System.currentTimeMillis())
+        }
+        return writableDatabase.insertWithOnConflict(
+            TABLE_SERIES_SUBSCRIPTIONS, null, values,
+            SQLiteDatabase.CONFLICT_IGNORE
+        )
+    }
+
+    fun getSeriesSubscriptions(): List<SeriesSubscription> {
+        val out = mutableListOf<SeriesSubscription>()
+        readableDatabase.query(
+            TABLE_SERIES_SUBSCRIPTIONS, null, null, null, null, null,
+            "created_ms ASC"
+        ).use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow("id")
+            val chCol = cursor.getColumnIndexOrThrow("channel_id")
+            val nameCol = cursor.getColumnIndexOrThrow("channel_name")
+            val keyCol = cursor.getColumnIndexOrThrow("title_key")
+            val dispCol = cursor.getColumnIndexOrThrow("title_display")
+            val createdCol = cursor.getColumnIndexOrThrow("created_ms")
+            while (cursor.moveToNext()) {
+                out += SeriesSubscription(
+                    id = cursor.getInt(idCol),
+                    channelId = cursor.getInt(chCol),
+                    channelName = cursor.getString(nameCol) ?: "",
+                    titleKey = cursor.getString(keyCol) ?: "",
+                    titleDisplay = cursor.getString(dispCol) ?: "",
+                    createdMs = cursor.getLong(createdCol)
+                )
+            }
+        }
+        return out
+    }
+
+    /** True when a subscription already covers this channel + title. */
+    fun hasSeriesSubscription(channelId: Int, titleKey: String): Boolean {
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM $TABLE_SERIES_SUBSCRIPTIONS " +
+                "WHERE channel_id = ? AND title_key = ?",
+            arrayOf(channelId.toString(), titleKey)
+        ).use { cursor -> return cursor.count > 0 }
+    }
+
+    fun deleteSeriesSubscription(id: Int) {
+        writableDatabase.delete(
+            TABLE_SERIES_SUBSCRIPTIONS, "id = ?", arrayOf(id.toString())
+        )
+    }
+
+    // ---------------------------------------------------------- VOD positions
+
+    /** Save a continue-watching position (insert-or-replace). */
+    fun saveVodPosition(identifier: String, positionMs: Long, durationMs: Long) {
+        val values = ContentValues().apply {
+            put("identifier", identifier)
+            put("position_ms", positionMs)
+            put("duration_ms", durationMs)
+            put("updated_ms", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict(
+            TABLE_VOD_POSITIONS, null, values, SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
+
+    fun clearVodPosition(identifier: String) {
+        writableDatabase.delete(
+            TABLE_VOD_POSITIONS, "identifier = ?",
+            arrayOf(identifier)
+        )
+    }
+
+    /** All saved VOD positions, keyed by Archive identifier. */
+    fun getVodPositions(): Map<String, VodPosition> {
+        val out = mutableMapOf<String, VodPosition>()
+        readableDatabase.query(
+            TABLE_VOD_POSITIONS, null, null, null, null, null, null
+        ).use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow("identifier")
+            val posCol = cursor.getColumnIndexOrThrow("position_ms")
+            val durCol = cursor.getColumnIndexOrThrow("duration_ms")
+            val updCol = cursor.getColumnIndexOrThrow("updated_ms")
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(idCol) ?: continue
+                out[id] = VodPosition(
+                    identifier = id,
+                    positionMs = cursor.getLong(posCol),
+                    durationMs = cursor.getLong(durCol),
+                    updatedMs = cursor.getLong(updCol)
+                )
+            }
+        }
+        return out
     }
 
     /** Insert a user playlist; returns its row id. New playlists go at

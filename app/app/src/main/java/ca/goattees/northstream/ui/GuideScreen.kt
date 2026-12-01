@@ -125,7 +125,14 @@ fun GuideScreen(
     /** True when this channel+programme has provider catch-up data. */
     catchupAvailable: (Channel, GuideProgramme) -> Boolean = { _, _ -> false },
     /** True when a reminder is already set for this programme. */
-    hasReminder: (Channel, GuideProgramme) -> Boolean = { _, _ -> false }
+    hasReminder: (Channel, GuideProgramme) -> Boolean = { _, _ -> false },
+    /** v0.6.0: recording actions from the long-press options dialog. */
+    onRecordProgramme: (Channel, GuideProgramme) -> Unit = { _, _ -> },
+    onRecordSeries: (Channel, GuideProgramme) -> Unit = { _, _ -> },
+    /** True when a recording is already scheduled for this programme. */
+    hasScheduledRecording: (Channel, GuideProgramme) -> Boolean = { _, _ -> false },
+    /** True when this programme's title is already series-recorded on this channel. */
+    hasSeriesSubscription: (Channel, GuideProgramme) -> Boolean = { _, _ -> false }
 ) {
     val timeFormat = remember(clockFormat) {
         SimpleDateFormat(
@@ -790,30 +797,33 @@ fun GuideScreen(
                     // Programme actions hint (v0.5.0): what long-press OK
                     // on this programme can do. Catch-up is offered only
                     // where the provider reports it; a reminder only for
-                    // a programme that has not started yet.
+                    // a programme that has not started yet. Recording
+                    // (v0.6.0) is offered for every programme — the
+                    // recording itself refuses encrypted / non-HLS
+                    // streams honestly when it starts.
+                    // (The outer if already established that both are
+                    // non-null; prog is just the short name for it.)
                     val prog = focusedProgramme
-                    if (prog != null && focusedChannelObj != null) {
-                        val nowSec = nowMs / 1_000
-                        val hint = when {
-                            hasReminder(focusedChannelObj, prog) ->
-                                "Reminder set for this programme."
-                            prog.start <= nowSec &&
-                                catchupAvailable(focusedChannelObj, prog) ->
-                                "Catch-up available — long-press OK for " +
-                                    "\"Watch from start\"."
-                            prog.start > nowSec ->
-                                "Long-press OK on this programme to set a reminder."
-                            else -> null
-                        }
-                        if (hint != null) {
-                            Text(
-                                text = hint,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontSize = 18.sp,
-                                color = Color(0xFFE0E0E0)
-                            )
-                        }
+                    val nowSec = nowMs / 1_000
+                    val hint = when {
+                        hasReminder(focusedChannelObj, prog) ->
+                            "Reminder set for this programme."
+                        prog.start <= nowSec &&
+                            catchupAvailable(focusedChannelObj, prog) ->
+                            "Catch-up available — long-press OK for " +
+                                "\"Watch from start\"."
+                        prog.start > nowSec ->
+                            "Long-press OK on this programme to set a " +
+                                "reminder or record it."
+                        else ->
+                            "Long-press OK on this programme to record it."
                     }
+                    Text(
+                        text = hint,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontSize = 18.sp,
+                        color = Color(0xFFE0E0E0)
+                    )
                 } else if (focusedChannelObj != null) {
                     Text(
                         text = displayName(focusedChannelObj),
@@ -976,6 +986,20 @@ fun GuideScreen(
                 },
                 onWatchFromStart = prog?.let {
                     { onWatchFromStart(dialogChannel, it) }
+                },
+                canRecordProgramme = prog != null,
+                programmeIsLive = prog != null &&
+                    prog.start <= nowSec && nowSec < prog.stop,
+                hasScheduledRecording = prog != null &&
+                    hasScheduledRecording(dialogChannel, prog),
+                canRecordSeries = prog != null,
+                hasSeriesSubscription = prog != null &&
+                    hasSeriesSubscription(dialogChannel, prog),
+                onRecordProgramme = prog?.let {
+                    { onRecordProgramme(dialogChannel, it) }
+                },
+                onRecordSeries = prog?.let {
+                    { onRecordSeries(dialogChannel, it) }
                 }
             )
         }

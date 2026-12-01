@@ -16,7 +16,9 @@ import androidx.lifecycle.lifecycleScope
 import ca.goattees.northstream.data.ApiClient
 import ca.goattees.northstream.data.ApiResult
 import ca.goattees.northstream.data.ArchiveClient
+import ca.goattees.northstream.data.ArchiveEpisode
 import ca.goattees.northstream.data.ArchiveMovie
+import ca.goattees.northstream.data.ArchiveSeriesGroup
 import ca.goattees.northstream.data.AspectMode
 import ca.goattees.northstream.data.BackupManager
 import ca.goattees.northstream.data.Catchup
@@ -28,10 +30,15 @@ import ca.goattees.northstream.data.ClockFormat
 import ca.goattees.northstream.data.DiagnosticEntry
 import ca.goattees.northstream.data.GuideChannel
 import ca.goattees.northstream.data.GuideProgramme
+import ca.goattees.northstream.data.HlsRecorder
 import ca.goattees.northstream.data.PlaylistChannel
 import ca.goattees.northstream.data.PlaylistStore
+import ca.goattees.northstream.data.Recording
+import ca.goattees.northstream.data.RecordingManager
 import ca.goattees.northstream.data.Reminder
 import ca.goattees.northstream.data.ReminderAlarms
+import ca.goattees.northstream.data.ScheduledRecording
+import ca.goattees.northstream.data.SeriesSubscription
 import ca.goattees.northstream.data.SettingsStore
 import ca.goattees.northstream.data.SourceInfo
 import ca.goattees.northstream.data.StreamInfo
@@ -39,7 +46,10 @@ import ca.goattees.northstream.data.UpdateCheck
 import ca.goattees.northstream.data.UpdateManager
 import ca.goattees.northstream.data.UserPlaylist
 import ca.goattees.northstream.data.VersionDescriptor
+import ca.goattees.northstream.data.VodPosition
 import ca.goattees.northstream.data.VpnMonitor
+import ca.goattees.northstream.data.formatBytes
+import ca.goattees.northstream.data.formatRecordingDuration
 import ca.goattees.northstream.data.hashPin
 import ca.goattees.northstream.playback.BufferProfile
 import ca.goattees.northstream.playback.PlaybackEngine
@@ -58,6 +68,7 @@ import ca.goattees.northstream.ui.PinEntryScreen
 import ca.goattees.northstream.ui.PlaybackSettingsScreen
 import ca.goattees.northstream.ui.PlaylistsScreen
 import ca.goattees.northstream.ui.PlayerScreen
+import ca.goattees.northstream.ui.RecordingsScreen
 import ca.goattees.northstream.ui.ReminderAlertDialog
 import ca.goattees.northstream.ui.RemindersScreen
 import ca.goattees.northstream.ui.SearchScreen
@@ -115,6 +126,20 @@ import java.util.Locale
  * clean season/episode structure in the Archive data). The MultiView
  * toggle is wired to Settings → Playback for the first time (it
  * existed as a setting in v0.4.0 but no screen ever called it).
+ *
+ * v0.6.0: Series for VOD (classic TV grouped ONLY where the
+ * uploader-written title carries an explicit S01E03 / Season 1
+ * Episode 3 / Ep03 marker — the Archive has no season/episode
+ * metadata fields; ungrouped titles are shown as singles, plainly),
+ * with continue-watching positions per film and episode; and
+ * recording / DVR (manual record from the player, scheduled
+ * recording from the guide, series recording within the guide
+ * window, time-shift / pause-live-TV from a ring buffer, recordings
+ * list with playback and cleanup). Only unencrypted HLS is recorded;
+ * a recording starts only while the app is open and stops when it
+ * leaves the foreground — both stated in the UI. This is a
+ * hardware-tested milestone: it is NOT complete until the owner
+ * proves it on the real Hisense 55E6SF.
  */
 class MainActivity : ComponentActivity() {
 
@@ -133,7 +158,7 @@ class MainActivity : ComponentActivity() {
 
     private enum class Screen {
         GUIDE, HOME, PLAYER, SETTINGS, DIAGNOSTICS, MANAGE, SEARCH, MULTIVIEW,
-        VOD, REMINDERS,
+        VOD, REMINDERS, RECORDINGS,
         SET_APPEARANCE, SET_PLAYBACK, SET_GUIDE, SET_PLAYLISTS, SET_SOURCES,
         SET_PARENTAL, SET_VPN, SET_STARTUP, SET_BACKUP, SET_UPDATES, SET_ABOUT,
         PIN_GATE
@@ -148,6 +173,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var vpnMonitor: VpnMonitor
     private lateinit var updateManager: UpdateManager
     private lateinit var archiveClient: ArchiveClient
+    private lateinit var recordingManager: RecordingManager
 
     private var screen by mutableStateOf(Screen.GUIDE)
     private var channels by mutableStateOf<List<Channel>>(emptyList())
@@ -214,6 +240,46 @@ class MainActivity : ComponentActivity() {
     private var vodPoster by mutableStateOf<Bitmap?>(null)
     private var vodPosters by mutableStateOf<Map<String, Bitmap>>(emptyMap())
 
+    // VOD series + continue-watching (v0.6.0).
+    private var vodTab by mutableStateOf("movies")
+    private var seriesQuery by mutableStateOf("")
+    private var seriesGroups by mutableStateOf<List<ArchiveSeriesGroup>>(emptyList())
+    private var seriesUngrouped by mutableStateOf<List<ArchiveMovie>>(emptyList())
+    private var seriesStatus by mutableStateOf<String?>(null)
+    private var seriesBusy by mutableStateOf(false)
+    private var seriesLoaded by mutableStateOf(false)
+    private var seriesTotalFound by mutableStateOf(0)
+    private var seriesPartial by mutableStateOf(false)
+    private var selectedSeries by mutableStateOf<ArchiveSeriesGroup?>(null)
+    private var vodPositions by mutableStateOf<Map<String, VodPosition>>(emptyMap())
+    private var vodSelectedResumeMs by mutableStateOf<Long?>(null)
+    private var vodSelectedEpisodeLabel by mutableStateOf<String?>(null)
+    /** The film / episode currently playing (null for anything else). */
+    private var vodPlaying by mutableStateOf<ArchiveMovie?>(null)
+
+    // Recording / DVR (v0.6.0).
+    private var recordings by mutableStateOf<List<Recording>>(emptyList())
+    private var scheduledRecordings by mutableStateOf<List<ScheduledRecording>>(emptyList())
+    private var seriesSubscriptions by mutableStateOf<List<SeriesSubscription>>(emptyList())
+    private var recordingStorageInfo by mutableStateOf<RecordingManager.StorageInfo?>(null)
+    private var cleanupStatus by mutableStateOf<String?>(null)
+    /** The manual recording started from the player, if any. */
+    private var activeManualRecording by mutableStateOf<Recording?>(null)
+    /** Player status line for recording (or its refusal reason). */
+    private var recordingStatusText by mutableStateOf<String?>(null)
+    /** The channel currently playing, when the player is on live TV. */
+    private var currentPlayChannel by mutableStateOf<Channel?>(null)
+    /** What the player is on: "channel" | "test" | "vod" | "catchup" | "recording". */
+    private var currentPlayKind by mutableStateOf("channel")
+    /** Time-shift buffer running for the channel being watched. */
+    private var isTimeshifted by mutableStateOf(false)
+    /** The player is on the local time-shift buffer (behind live). */
+    private var playingTimeshiftLocal by mutableStateOf(false)
+    /** Wall-clock ms when the live player was paused (time-shift). */
+    private var pauseWallMs by mutableStateOf(0L)
+    /** Live offset (ms behind live edge) at pause time, if known. */
+    private var pauseLiveOffsetMs by mutableStateOf<Long?>(null)
+
     // Where the player returns to on Back (v0.5.0): the guide for
     // channels and catch-up, the Movies screen for VOD.
     private var playerReturnScreen by mutableStateOf(Screen.GUIDE)
@@ -247,6 +313,33 @@ class MainActivity : ComponentActivity() {
         vpnMonitor = VpnMonitor(applicationContext)
         updateManager = UpdateManager(applicationContext)
         archiveClient = ArchiveClient()
+        recordingManager = RecordingManager(
+            applicationContext, cache, settingsStore
+        )
+        recordingManager.onRecordingEvent = { recordingId, event ->
+            lifecycleScope.launch(Dispatchers.Main) {
+                when (event) {
+                    is HlsRecorder.Event.Progress -> {
+                        if (activeManualRecording?.id == recordingId) {
+                            recordingStatusText = "● Recording " +
+                                "${formatRecordingDuration(event.durationMs)} · " +
+                                formatBytes(event.bytes)
+                        }
+                    }
+                    is HlsRecorder.Event.Ended -> {
+                        if (activeManualRecording?.id == recordingId) {
+                            activeManualRecording = null
+                            recordingStatusText = if (event.segments > 0) {
+                                "Recording saved — see Recordings."
+                            } else {
+                                "Recording failed: ${event.reason}"
+                            }
+                        }
+                        loadRecordings()
+                    }
+                }
+            }
+        }
 
         // Keep the engine on the persisted buffer profile + decoder fallback.
         lifecycleScope.launch {
@@ -262,6 +355,8 @@ class MainActivity : ComponentActivity() {
         vpnMonitor.start()
         loadPlaylists()
         loadReminders()
+        loadRecordings()
+        loadVodPositions()
         refreshChannels()
         checkForUpdatesQuietly()
 
@@ -301,6 +396,16 @@ class MainActivity : ComponentActivity() {
                     .collectAsState(initial = emptySet())
                 val recentSearches by settingsStore.recentSearches
                     .collectAsState(initial = emptyList())
+                val recordingStorage by settingsStore.recordingStorage
+                    .collectAsState(initial = SettingsStore.RECORDING_EXTERNAL)
+                val timeshiftEnabled by settingsStore.timeshiftEnabled
+                    .collectAsState(initial = true)
+                val timeshiftMinutes by settingsStore.timeshiftMinutes
+                    .collectAsState(initial = 30)
+                val retentionDays by settingsStore.recordingRetentionDays
+                    .collectAsState(initial = 30)
+                val maxRecordingMinutes by settingsStore.maxRecordingMinutes
+                    .collectAsState(initial = 120)
                 val vpnDetail by vpnMonitor.detail.collectAsState()
 
                 val allChannels = channels + playlistChannels
@@ -327,10 +432,14 @@ class MainActivity : ComponentActivity() {
                 // while the app is in the foreground — a due reminder
                 // that arrives while backgrounded stays fired-but-
                 // unacknowledged and is picked up on the next resume.
+                // The same tick polls scheduled recordings (v0.6.0):
+                // a due recording starts only while the app is in the
+                // foreground; the sweep marks missed ones either way.
                 androidx.compose.runtime.LaunchedEffect(Unit) {
                     while (true) {
                         delay(15_000)
                         checkDueReminders()
+                        pollScheduledRecordings()
                     }
                 }
 
@@ -382,6 +491,25 @@ class MainActivity : ComponentActivity() {
                                 it.channelId == channel.id &&
                                     it.startMs == programme.start * 1_000
                             }
+                        },
+                        onRecordProgramme = { channel, programme ->
+                            recordProgramme(channel, programme)
+                        },
+                        onRecordSeries = { channel, programme ->
+                            recordSeries(channel, programme)
+                        },
+                        hasScheduledRecording = { channel, programme ->
+                            scheduledRecordings.any {
+                                it.channelId == channel.id &&
+                                    it.startMs == programme.start * 1_000 &&
+                                    (it.status == "scheduled" || it.status == "recording")
+                            }
+                        },
+                        hasSeriesSubscription = { channel, programme ->
+                            seriesSubscriptions.any {
+                                it.channelId == channel.id &&
+                                    it.titleKey == recordingManager.normalizeTitle(programme.title)
+                            }
                         }
                     )
                     Screen.HOME -> HomeScreen(
@@ -415,6 +543,10 @@ class MainActivity : ComponentActivity() {
                         multiViewEnabled = multiViewEnabled,
                         onPlayTestStream = {
                             playerTitle = "Test Stream"
+                            currentPlayChannel = null
+                            currentPlayKind = "test"
+                            vodPlaying = null
+                            recordingStatusText = null
                             engine.play(PlaybackEngine.TEST_STREAM_URL, label = "Test Stream")
                             applyPlaybackSettings(aspectMode, playbackSpeed)
                             screen = Screen.PLAYER
@@ -429,8 +561,20 @@ class MainActivity : ComponentActivity() {
                         onOpenGuide = { screen = Screen.GUIDE },
                         onOpenSearch = { screen = Screen.SEARCH },
                         onOpenMovies = {
+                            vodTab = "movies"
                             if (!vodLoaded) loadVodMovies("")
+                            loadVodPositions()
                             screen = Screen.VOD
+                        },
+                        onOpenSeries = {
+                            vodTab = "series"
+                            if (!seriesLoaded) loadSeries("")
+                            loadVodPositions()
+                            screen = Screen.VOD
+                        },
+                        onOpenRecordings = {
+                            loadRecordings()
+                            screen = Screen.RECORDINGS
                         },
                         onOpenMultiView = { screen = Screen.MULTIVIEW }
                     )
@@ -446,10 +590,28 @@ class MainActivity : ComponentActivity() {
                             lifecycleScope.launch { settingsStore.setPlaybackSpeed(speed) }
                         },
                         onBack = {
+                            saveVodPosition()
+                            recordingManager.stopTimeshift()
+                            isTimeshifted = false
+                            playingTimeshiftLocal = false
+                            pauseWallMs = 0L
                             engine.stop()
                             clearPlaybackState()
+                            vodPlaying = null
                             screen = playerReturnScreen
-                        }
+                        },
+                        canRecord = currentPlayKind == "channel" ||
+                            currentPlayKind == "test",
+                        isRecording = activeManualRecording != null,
+                        recordingStatus = recordingStatusText,
+                        onToggleRecord = { toggleRecord() },
+                        isTimeshifted = playingTimeshiftLocal,
+                        onGoLive = if (playingTimeshiftLocal) {
+                            { goLive() }
+                        } else {
+                            null
+                        },
+                        onTogglePlayPause = { togglePlayPause() }
                     )
                     Screen.VOD -> VodScreen(
                         movies = vodMovies,
@@ -464,8 +626,107 @@ class MainActivity : ComponentActivity() {
                         onRequestPoster = { identifier -> requestVodPoster(identifier) },
                         onQueryChange = { vodQuery = it },
                         onSearch = { loadVodMovies(vodQuery) },
-                        onSelectMovie = { movie -> selectVodMovie(movie) },
-                        onPlayMovie = { playVodMovie() },
+                        onSelectMovie = { movie ->
+                            vodSelectedEpisodeLabel = null
+                            selectVodMovie(movie)
+                        },
+                        onPlayMovie = { playVodMovie(fromStart = false) },
+                        onBack = { screen = Screen.GUIDE },
+                        tab = vodTab,
+                        onTabChange = { next ->
+                            vodTab = next
+                            if (next == "series" && !seriesLoaded) {
+                                loadSeries(seriesQuery)
+                            }
+                            if (next == "movies" && !vodLoaded) {
+                                loadVodMovies(vodQuery)
+                            }
+                        },
+                        seriesQuery = seriesQuery,
+                        onSeriesQueryChange = { seriesQuery = it },
+                        onSeriesSearch = { loadSeries(seriesQuery) },
+                        seriesGroups = seriesGroups,
+                        seriesUngrouped = seriesUngrouped,
+                        seriesStatus = seriesStatus,
+                        seriesBusy = seriesBusy,
+                        seriesTotalFound = seriesTotalFound,
+                        seriesPartial = seriesPartial,
+                        selectedSeries = selectedSeries,
+                        onSelectSeries = { group ->
+                            selectedSeries = group
+                            // A series selection hides the title detail
+                            // card until an episode is tapped.
+                            vodSelected = null
+                            vodSelectedEpisodeLabel = null
+                        },
+                        vodPositions = vodPositions,
+                        selectedResumeMs = vodSelectedResumeMs,
+                        selectedEpisodeLabel = vodSelectedEpisodeLabel,
+                        onPlayFromStart = { playVodMovie(fromStart = true) },
+                        onSelectEpisode = { episode -> selectVodEpisode(episode) }
+                    )
+                    Screen.RECORDINGS -> RecordingsScreen(
+                        recordings = recordings,
+                        scheduled = scheduledRecordings,
+                        subscriptions = seriesSubscriptions,
+                        storageLabel = recordingStorageInfo?.rootLabel ?: "…",
+                        storageFreeText = recordingStorageInfo?.let {
+                            formatBytes(it.freeBytes)
+                        } ?: "…",
+                        storageUsedText = recordingStorageInfo?.let {
+                            formatBytes(it.usedByRecordingsBytes)
+                        } ?: "…",
+                        recordingStorage = recordingStorage,
+                        timeshiftEnabled = timeshiftEnabled,
+                        timeshiftMinutes = timeshiftMinutes,
+                        retentionDays = retentionDays,
+                        maxRecordingMinutes = maxRecordingMinutes,
+                        cleanupStatus = cleanupStatus,
+                        onPlayRecording = { recording -> playRecording(recording) },
+                        onDeleteRecording = { recording ->
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                recordingManager.deleteRecording(recording)
+                                loadRecordings()
+                            }
+                        },
+                        onCancelScheduled = { sched ->
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                recordingManager.cancelScheduled(sched)
+                                loadRecordings()
+                            }
+                        },
+                        onCancelSubscription = { sub ->
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                recordingManager.cancelSubscription(sub)
+                                loadRecordings()
+                            }
+                        },
+                        onDeleteOld = { deleteOldRecordings() },
+                        onSelectStorage = { location ->
+                            lifecycleScope.launch {
+                                settingsStore.setRecordingStorage(location)
+                            }
+                        },
+                        onToggleTimeshift = { enabled ->
+                            lifecycleScope.launch {
+                                settingsStore.setTimeshiftEnabled(enabled)
+                            }
+                        },
+                        onSelectTimeshiftMinutes = { minutes ->
+                            lifecycleScope.launch {
+                                settingsStore.setTimeshiftMinutes(minutes)
+                            }
+                        },
+                        onSelectRetention = { days ->
+                            lifecycleScope.launch {
+                                settingsStore.setRecordingRetentionDays(days)
+                            }
+                        },
+                        onSelectMaxMinutes = { minutes ->
+                            lifecycleScope.launch {
+                                settingsStore.setMaxRecordingMinutes(minutes)
+                            }
+                        },
                         onBack = { screen = Screen.GUIDE }
                     )
                     Screen.REMINDERS -> RemindersScreen(
@@ -817,15 +1078,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         appForeground = false
+        saveVodPosition()
         savePlaybackState()
         super.onPause()
     }
 
     override fun onStop() {
         savePlaybackState()
-        // Release the player surface/decoder while in the background (§8.4):
-        // no decoder is held while NorthStream is not visible. The
-        // experimental MultiView engines are stopped too.
+        // Recording stops when the app leaves the foreground (v0.6.0):
+        // the capture is finalized with what was recorded, and the row
+        // says the app went to the background. The experimental
+        // MultiView engines are stopped too.
+        recordingManager.stopAll("App went to background — recording stopped")
+        isTimeshifted = false
+        playingTimeshiftLocal = false
         MultiViewSession.engines.forEach { it.stop() }
         engine.releasePlayer()
         super.onStop()
@@ -833,6 +1099,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         vpnMonitor.stop()
+        recordingManager.release()
         engine.release()
         super.onDestroy()
     }
@@ -927,6 +1194,16 @@ class MainActivity : ComponentActivity() {
             cache.replaceGuide(merged)
             guide = merged
             guideStatus = null
+            // Series recording (v0.6.0): schedule every future showing
+            // of a subscribed title that this guide refresh now knows
+            // about. Showings beyond the guide window are picked up at
+            // the next refresh.
+            lifecycleScope.launch(Dispatchers.IO) {
+                val created = recordingManager.applySeriesSubscriptions(
+                    merged, System.currentTimeMillis()
+                )
+                if (created > 0) loadRecordings()
+            }
         }
     }
 
@@ -1159,6 +1436,13 @@ class MainActivity : ComponentActivity() {
                 )
                 withContext(Dispatchers.Main) {
                     playerReturnScreen = Screen.GUIDE
+                    currentPlayChannel = channel
+                    // A Stalker archive link (seriesStartSec set) is
+                    // catch-up, not live TV: no Record button, no
+                    // time-shift buffer for it.
+                    currentPlayKind = if (seriesStartSec != null) "catchup" else "channel"
+                    vodPlaying = null
+                    recordingStatusText = null
                     engine.play(url, label = playerTitle)
                     lifecycleScope.launch {
                         val aspect = runCatching {
@@ -1170,6 +1454,9 @@ class MainActivity : ComponentActivity() {
                         applyPlaybackSettings(aspect, speed)
                     }
                     screen = Screen.PLAYER
+                    if (seriesStartSec == null) {
+                        startTimeshiftForCurrentChannel()
+                    }
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
@@ -1244,6 +1531,10 @@ class MainActivity : ComponentActivity() {
         when (offer) {
             is CatchupOffer.Url -> {
                 playerReturnScreen = Screen.GUIDE
+                currentPlayChannel = null
+                currentPlayKind = "catchup"
+                vodPlaying = null
+                recordingStatusText = null
                 // Extensionless HLS keeps the v0.2.1 default; a null
                 // mime type here means "HLS" (see Catchup + engine).
                 engine.playUrl(
@@ -1268,6 +1559,10 @@ class MainActivity : ComponentActivity() {
                         )
                         withContext(Dispatchers.Main) {
                             playerReturnScreen = Screen.GUIDE
+                            currentPlayChannel = null
+                            currentPlayKind = "catchup"
+                            vodPlaying = null
+                            recordingStatusText = null
                             engine.playUrl(
                                 url, MimeTypes.APPLICATION_M3U8, label = playerTitle
                             )
@@ -1437,6 +1732,8 @@ class MainActivity : ComponentActivity() {
         vodPlayUrl = null
         vodDetail = "Loading…"
         vodPoster = vodPosters[movie.identifier]
+        // Continue-watching (v0.6.0): the saved position, if any.
+        vodSelectedResumeMs = vodPositions[movie.identifier]?.positionMs
         lifecycleScope.launch(Dispatchers.IO) {
             val poster = archiveClient.fetchPoster(movie.identifier)
             val file = archiveClient.playableFile(movie.identifier)
@@ -1458,15 +1755,87 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Play the selected film's MP4. */
-    private fun playVodMovie() {
+    /** Load one episode's details (same as a film, plus its label). */
+    private fun selectVodEpisode(episode: ArchiveEpisode) {
+        vodSelectedEpisodeLabel = "${episode.label} · ${episode.episodeTitle}"
+        selectVodMovie(episode.movie)
+    }
+
+    /** Play the selected film / episode, resuming unless asked to start over. */
+    private fun playVodMovie(fromStart: Boolean) {
         val movie = vodSelected ?: return
         val url = vodPlayUrl ?: return
+        val resumeMs = if (fromStart) 0L else (vodSelectedResumeMs ?: 0L)
         playerTitle = movie.title
         playerReturnScreen = Screen.VOD
-        engine.playUrl(url, MimeTypes.VIDEO_MP4, label = movie.title)
+        currentPlayChannel = null
+        currentPlayKind = "vod"
+        vodPlaying = movie
+        recordingStatusText = null
+        engine.playUrl(url, MimeTypes.VIDEO_MP4, label = movie.title, startPositionMs = resumeMs)
         applyCatchupPlaybackSettings()
         screen = Screen.PLAYER
+    }
+
+    /** Save where VOD playback stopped (film or episode). A position
+     * under 10 s is not kept; within 30 s of the end the title counts
+     * as finished and the position is cleared. */
+    private fun saveVodPosition() {
+        val movie = vodPlaying ?: return
+        val pos = engine.currentPositionMs
+        val dur = engine.currentDurationMs
+        if (pos < 10_000L) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            if (dur > 0 && pos > dur - 30_000L) {
+                cache.clearVodPosition(movie.identifier)
+            } else {
+                cache.saveVodPosition(movie.identifier, pos, dur)
+            }
+            val loaded = cache.getVodPositions()
+            withContext(Dispatchers.Main) { vodPositions = loaded }
+        }
+    }
+
+    /** Load all saved VOD positions (for the resume labels). */
+    private fun loadVodPositions() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val loaded = cache.getVodPositions()
+            withContext(Dispatchers.Main) { vodPositions = loaded }
+        }
+    }
+
+    /** Browse (blank query) or search the Archive classic TV series. */
+    private fun loadSeries(query: String) {
+        seriesBusy = true
+        seriesStatus = "Loading series…"
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val result = archiveClient.searchSeries(query)
+                withContext(Dispatchers.Main) {
+                    seriesGroups = result.groups
+                    seriesUngrouped = result.ungrouped
+                    seriesTotalFound = result.totalFound
+                    seriesPartial = result.partial
+                    seriesBusy = false
+                    seriesLoaded = true
+                    seriesStatus = if (result.groups.isEmpty() &&
+                        result.ungrouped.isEmpty()
+                    ) {
+                        "No series found — try a different search."
+                    } else {
+                        "${result.groups.size} series · " +
+                            "${result.ungrouped.size} single title(s) — " +
+                            ArchiveClient.SERIES_SOURCE_LABEL
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    seriesBusy = false
+                    seriesStatus = "Could not load series: " +
+                        (e.message ?: e.javaClass.simpleName)
+                }
+            }
+        }
     }
 
     /** Fetch one film's poster thumbnail (row or details). */
@@ -1476,6 +1845,300 @@ class MainActivity : ComponentActivity() {
             val poster = archiveClient.fetchPoster(identifier) ?: return@launch
             withContext(Dispatchers.Main) {
                 vodPosters = vodPosters + (identifier to poster)
+            }
+        }
+    }
+
+    // ------------------------------------------------------- recording / DVR
+
+    /** Reload the recordings lists + storage info (Recordings screen). */
+    private fun loadRecordings() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val recs = cache.getRecordings()
+            val sched = cache.getScheduledRecordings()
+            val subs = cache.getSeriesSubscriptions()
+            val info = recordingManager.storageInfo()
+            withContext(Dispatchers.Main) {
+                recordings = recs
+                scheduledRecordings = sched
+                seriesSubscriptions = subs
+                recordingStorageInfo = info
+            }
+        }
+    }
+
+    /** The current channel's playable URL + headers for recording /
+     * time-shift. Stalker channels resolve their temporary link first
+     * (never stored). Null when there is nothing to record. */
+    private suspend fun resolveChannelUrlForRecording(
+        channel: Channel
+    ): Triple<String, String?, String?>? {
+        val streams = channel.streams.filter { it.url.isNotEmpty() }
+        val first = streams.firstOrNull() ?: return null
+        if (!first.url.startsWith("stalker:")) {
+            return Triple(first.url, first.referrer, first.user_agent)
+        }
+        val playlistId = PlaylistStore.playlistIdOfChannel(channel.id)
+        val playlist = playlistId?.let { playlistById[it] } ?: return null
+        if (playlist.kind != "stalker") return null
+        val password = cache.getPlaylistPassword(playlist.id) ?: ""
+        val url = runCatching {
+            playlistStore.resolveStalkerLink(
+                playlist.url, playlist.username ?: "", password,
+                first.url.removePrefix("stalker:"), null
+            )
+        }.getOrNull() ?: return null
+        return Triple(url, null, null)
+    }
+
+    /** Player Record button: stop the running manual recording, or
+     * start one for the channel (or test stream) now playing. The
+     * recording itself probes the stream and refuses encrypted /
+     * non-HLS streams honestly — the refusal lands in the status
+     * line, never as a fake recording. */
+    private fun toggleRecord() {
+        val recording = activeManualRecording
+        if (recording != null) {
+            recordingManager.stopRecording(recording.id, "Stopped", complete = true)
+            activeManualRecording = null
+            recordingStatusText = "Recording stopped — saved to Recordings."
+            loadRecordings()
+            return
+        }
+        val channel = currentPlayChannel
+        val kind = currentPlayKind
+        lifecycleScope.launch(Dispatchers.IO) {
+            val resolved: Triple<String, String?, String?>? = when {
+                channel != null -> resolveChannelUrlForRecording(channel)
+                kind == "test" -> Triple(PlaybackEngine.TEST_STREAM_URL, null, null)
+                else -> null
+            }
+            if (resolved == null) {
+                withContext(Dispatchers.Main) {
+                    recordingStatusText = "Could not record: no stream to record"
+                }
+                return@launch
+            }
+            val channelId = channel?.id ?: -1
+            val channelName = channel?.let { displayName(it) } ?: "Test Stream"
+            when (val result = recordingManager.startRecording(
+                channelId, channelName, playerTitle,
+                resolved.first, resolved.second, resolved.third,
+                0L, null
+            )) {
+                is RecordingManager.StartResult.Started -> withContext(Dispatchers.Main) {
+                    activeManualRecording = result.recording
+                    recordingStatusText =
+                        "● Recording ${result.recording.channelName}…"
+                    loadRecordings()
+                }
+                is RecordingManager.StartResult.Refused -> withContext(Dispatchers.Main) {
+                    recordingStatusText = "Cannot record: ${result.reason}"
+                }
+            }
+        }
+    }
+
+    /**
+     * Play/Pause with pause-live-TV (v0.6.0). Pausing a live channel
+     * with a running time-shift buffer remembers the wall-clock time
+     * and the live offset; resuming after more than 60 s — past the
+     * player's own live window — switches to the local buffer at the
+     * paused point instead of jumping to live. Short pauses stay on
+     * the proven live path. When the paused point has already been
+     * pruned from the ring, the player resumes live and says so.
+     */
+    private fun togglePlayPause() {
+        if (engine.isPlayingNow) {
+            if (isTimeshifted) {
+                pauseWallMs = System.currentTimeMillis()
+                pauseLiveOffsetMs = engine.currentLiveOffsetMs
+            }
+            engine.pause()
+        } else {
+            val pausedFor =
+                if (pauseWallMs > 0) System.currentTimeMillis() - pauseWallMs else 0L
+            pauseWallMs = 0L
+            if (isTimeshifted && pausedFor > 60_000L) {
+                val offset = (pauseLiveOffsetMs ?: 0L) + pausedFor
+                val duration = recordingManager.timeshiftDurationMs()
+                val file = recordingManager.timeshiftFile()
+                val target = duration - offset
+                if (file != null && target > 5_000L && target < duration) {
+                    playingTimeshiftLocal = true
+                    engine.playLocalHls(file, label = playerTitle, startPositionMs = target)
+                    return
+                }
+                recordingStatusText = "The paused point is no longer in " +
+                    "the time-shift buffer — back to live."
+            }
+            engine.resume()
+        }
+    }
+
+    /** Leave the time-shift buffer and return to the live edge. */
+    private fun goLive() {
+        val channel = currentPlayChannel ?: return
+        playingTimeshiftLocal = false
+        playChannel(channel)
+    }
+
+    /** Foreground poll (15 s tick): sweep expired/missed scheduled
+     * recordings, and start the ones that are due — only while the app
+     * is in the foreground. A programme whose whole slot passed while
+     * the app was closed is marked missed by the sweep. */
+    private fun pollScheduledRecordings() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            recordingManager.sweep(now)
+            if (!appForeground) {
+                loadRecordings()
+                return@launch
+            }
+            for (sched in cache.getDueScheduledRecordings(now)) {
+                val channel = (channels + playlistChannels)
+                    .firstOrNull { it.id == sched.channelId }
+                if (channel == null) {
+                    cache.markScheduledRecording(
+                        sched.id, "failed",
+                        "That channel is no longer available"
+                    )
+                    continue
+                }
+                val resolved = resolveChannelUrlForRecording(channel)
+                if (resolved == null) {
+                    cache.markScheduledRecording(
+                        sched.id, "failed", "That channel has no stream to record"
+                    )
+                    continue
+                }
+                when (val result = recordingManager.startRecording(
+                    channel.id, displayName(channel), sched.programmeTitle,
+                    resolved.first, resolved.second, resolved.third,
+                    sched.stopMs, sched.id
+                )) {
+                    is RecordingManager.StartResult.Started -> { /* linked by the manager */ }
+                    is RecordingManager.StartResult.Refused -> {
+                        cache.markScheduledRecording(
+                            sched.id, "failed", result.reason
+                        )
+                    }
+                }
+            }
+            loadRecordings()
+        }
+    }
+
+    /** Record one programme from the guide: start now when it is live
+     * (auto-stop at its end), schedule it when it is in the future. */
+    private fun recordProgramme(channel: Channel, programme: GuideProgramme) {
+        val nowSec = System.currentTimeMillis() / 1_000
+        if (programme.start <= nowSec && nowSec < programme.stop) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val resolved = resolveChannelUrlForRecording(channel)
+                if (resolved == null) {
+                    withContext(Dispatchers.Main) {
+                        guideStatus = "Could not record \"${programme.title}\": " +
+                            "no stream to record"
+                    }
+                    return@launch
+                }
+                when (val result = recordingManager.startRecording(
+                    channel.id, displayName(channel), programme.title,
+                    resolved.first, resolved.second, resolved.third,
+                    programme.stop * 1_000, null
+                )) {
+                    is RecordingManager.StartResult.Started -> withContext(Dispatchers.Main) {
+                        if (currentPlayChannel?.id == channel.id) {
+                            activeManualRecording = result.recording
+                        }
+                        guideStatus = "Recording \"${programme.title}\" — " +
+                            "see Recordings."
+                        loadRecordings()
+                    }
+                    is RecordingManager.StartResult.Refused -> withContext(Dispatchers.Main) {
+                        guideStatus = "Cannot record \"${programme.title}\": " +
+                            result.reason
+                    }
+                }
+            }
+        } else {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val id = cache.addScheduledRecording(
+                    channel.id, displayName(channel), programme.title,
+                    programme.start * 1_000, programme.stop * 1_000, null
+                )
+                withContext(Dispatchers.Main) {
+                    guideStatus = if (id > 0) {
+                        "Recording scheduled for \"${programme.title}\""
+                    } else {
+                        "A recording is already scheduled for \"${programme.title}\""
+                    }
+                    loadRecordings()
+                }
+            }
+        }
+    }
+
+    /** Record a series from the guide: subscribe, then schedule every
+     * showing of this title the current guide knows about. */
+    private fun recordSeries(channel: Channel, programme: GuideProgramme) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val subscribed = recordingManager.subscribeSeries(
+                channel.id, displayName(channel), programme.title
+            )
+            val created = if (subscribed) {
+                recordingManager.applySeriesSubscriptions(
+                    guide, System.currentTimeMillis()
+                )
+            } else {
+                0
+            }
+            withContext(Dispatchers.Main) {
+                guideStatus = if (subscribed) {
+                    "Series recording on for \"${programme.title}\" — " +
+                        "$created showing(s) scheduled from the guide."
+                } else {
+                    "Series recording was already on for \"${programme.title}\"."
+                }
+                loadRecordings()
+            }
+        }
+    }
+
+    /** Play a finished recording (local HLS playlist). */
+    private fun playRecording(recording: Recording) {
+        val file = File(recording.fileDir, recording.playlistName)
+        if (!file.exists()) {
+            // The files are gone (deleted outside the app) — drop the
+            // row rather than offering a dead entry.
+            lifecycleScope.launch(Dispatchers.IO) {
+                cache.deleteRecording(recording.id)
+                loadRecordings()
+            }
+            return
+        }
+        playerTitle = recording.programmeTitle ?: recording.channelName
+        playerReturnScreen = Screen.RECORDINGS
+        currentPlayChannel = null
+        currentPlayKind = "recording"
+        vodPlaying = null
+        recordingStatusText = null
+        engine.playLocalHls(file, label = playerTitle)
+        screen = Screen.PLAYER
+    }
+
+    /** Delete finished recordings older than the retention setting. */
+    private fun deleteOldRecordings() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val deleted = recordingManager.deleteOldRecordings()
+            withContext(Dispatchers.Main) {
+                cleanupStatus = if (deleted == 0) {
+                    "No recordings were old enough to delete."
+                } else {
+                    "Deleted $deleted old recording(s)."
+                }
+                loadRecordings()
             }
         }
     }
@@ -1663,6 +2326,7 @@ class MainActivity : ComponentActivity() {
         "playback" -> Screen.SET_PLAYBACK
         "guide" -> Screen.SET_GUIDE
         "reminders" -> Screen.REMINDERS
+        "recordings" -> Screen.RECORDINGS
         "playlists" -> Screen.SET_PLAYLISTS
         "channels" -> Screen.MANAGE
         "sources" -> Screen.SET_SOURCES
@@ -1875,6 +2539,10 @@ class MainActivity : ComponentActivity() {
         }
         playerTitle = displayName(channel)
         playerReturnScreen = Screen.GUIDE
+        currentPlayChannel = channel
+        currentPlayKind = "channel"
+        vodPlaying = null
+        recordingStatusText = null
         engine.playChannel(streams, label = displayName(channel))
         lifecycleScope.launch {
             val aspect = runCatching {
@@ -1886,6 +2554,22 @@ class MainActivity : ComponentActivity() {
             applyPlaybackSettings(aspect, speed)
         }
         screen = Screen.PLAYER
+        startTimeshiftForCurrentChannel()
+    }
+
+    /** Start the time-shift ring buffer for the channel now playing
+     * (best-effort: an encrypted / non-HLS stream simply gets no
+     * buffer, and pausing stays a plain pause). */
+    private fun startTimeshiftForCurrentChannel() {
+        val channel = currentPlayChannel ?: return
+        lifecycleScope.launch(Dispatchers.IO) {
+            val url = engine.currentStreamUrl ?: return@launch
+            val ok = recordingManager.startTimeshift(
+                channel.id, url,
+                engine.currentStreamReferrer, engine.currentStreamUserAgent
+            )
+            withContext(Dispatchers.Main) { isTimeshifted = ok }
+        }
     }
 
     /** Apply the persisted aspect mode + playback speed to the engine. */
@@ -1895,6 +2579,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun savePlaybackState() {
+        // Local playback (a recording or the time-shift buffer) is
+        // never saved/restored — the Recordings screen is its entry
+        // point, and the buffer is gone after onStop anyway.
+        if (engine.isLocalPlayback) {
+            clearPlaybackState()
+            return
+        }
         val url = engine.currentStreamUrl
         if (url == null) {
             clearPlaybackState()

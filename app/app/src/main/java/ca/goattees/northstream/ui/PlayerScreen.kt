@@ -67,6 +67,14 @@ private const val CONTROLS_AUTO_HIDE_MS = 5_000L
  * never touches the SurfaceView or its keepScreenOn flag (PlaybackEngine
  * owns that), so the screen stays awake while playing even with the
  * controls hidden.
+ *
+ * Recording (v0.6.0): the Record button records the live HLS stream
+ * being watched (segment capture, no transcode). It is shown only for
+ * live channels — VOD films and catch-up cannot be recorded, and the
+ * Recordings screen says so. An encrypted or non-HLS live stream is
+ * refused when Record is pressed, with the reason in the status line.
+ * Pause-live-TV (time-shift) runs while a live channel plays; the
+ * status line says when the player is behind live on the buffer.
  */
 @Composable
 fun PlayerScreen(
@@ -76,7 +84,14 @@ fun PlayerScreen(
     playbackSpeed: Float,
     onAspectSelected: (AspectMode) -> Unit,
     onSpeedSelected: (Float) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    canRecord: Boolean = false,
+    isRecording: Boolean = false,
+    recordingStatus: String? = null,
+    onToggleRecord: () -> Unit = {},
+    isTimeshifted: Boolean = false,
+    onGoLive: (() -> Unit)? = null,
+    onTogglePlayPause: (() -> Unit)? = null
 ) {
     val state by engine.uiState.collectAsState()
     val backFocus = remember { FocusRequester() }
@@ -191,15 +206,36 @@ fun PlayerScreen(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    PlaybackStatusLine(state)
+                    PlaybackStatusLine(
+                        state = state,
+                        recordingStatus = recordingStatus,
+                        isTimeshifted = isTimeshifted
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         Button(
                             onClick = {
-                                if (state.isPlaying) engine.pause() else engine.resume()
+                                onTogglePlayPause?.invoke()
+                                    ?: run {
+                                        if (state.isPlaying) engine.pause()
+                                        else engine.resume()
+                                    }
                             },
                             modifier = Modifier.focusRequester(playPauseFocus)
                         ) {
                             Text(if (state.isPlaying) "Pause" else "Play", fontSize = 18.sp)
+                        }
+                        if (canRecord || isRecording) {
+                            Button(onClick = onToggleRecord) {
+                                Text(
+                                    if (isRecording) "■ Stop recording" else "● Record",
+                                    fontSize = 18.sp
+                                )
+                            }
+                        }
+                        if (isTimeshifted && onGoLive != null) {
+                            Button(onClick = onGoLive) {
+                                Text("Go live", fontSize = 18.sp)
+                            }
                         }
                         Button(onClick = { menuOpen = true }) {
                             Text("Options", fontSize = 18.sp)
@@ -370,18 +406,23 @@ fun PlayerScreen(
 }
 
 @Composable
-private fun PlaybackStatusLine(state: PlaybackUiState) {
+private fun PlaybackStatusLine(
+    state: PlaybackUiState,
+    recordingStatus: String? = null,
+    isTimeshifted: Boolean = false
+) {
     val lines = buildList {
         when {
             state.isOffline -> add("Offline — waiting for connectivity")
             state.errorMessage != null -> add("Error: ${state.errorMessage}")
             state.isBuffering -> add("Buffering…")
-            state.isPlaying -> add("Playing")
-            else -> add("Paused")
+            state.isPlaying -> add(if (isTimeshifted) "Playing (time-shifted — behind live)" else "Playing")
+            else -> add(if (isTimeshifted) "Paused (time-shifted)" else "Paused")
         }
         state.recoveryStep?.let { add(it) }
         if (state.bitrateKbps > 0) add("~${state.bitrateKbps} kbps")
         if (state.rebufferCount > 0) add("Rebuffers: ${state.rebufferCount}")
+        recordingStatus?.let { add(it) }
     }
     Text(
         text = lines.joinToString("  ·  "),

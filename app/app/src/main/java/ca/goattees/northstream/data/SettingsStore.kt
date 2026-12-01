@@ -87,9 +87,18 @@ class SettingsStore(private val context: Context) {
         private val KEY_LOCKED_CATEGORIES = stringPreferencesKey("locked_categories")
         private val KEY_LOCKED_CHANNELS = stringPreferencesKey("locked_channel_ids")
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
+        private val KEY_RECORDING_STORAGE = stringPreferencesKey("recording_storage")
+        private val KEY_TIMESHIFT_ENABLED = booleanPreferencesKey("timeshift_enabled")
+        private val KEY_TIMESHIFT_MINUTES = stringPreferencesKey("timeshift_minutes")
+        private val KEY_RECORDING_RETENTION_DAYS = stringPreferencesKey("recording_retention_days")
+        private val KEY_MAX_RECORDING_MINUTES = stringPreferencesKey("max_recording_minutes")
 
         const val ACCENT_RED = "red"
         const val ACCENT_WHITE = "white"
+        /** Recording storage locations (v0.6.0): app-private external
+         * storage (default) or app-private internal storage. */
+        const val RECORDING_EXTERNAL = "external"
+        const val RECORDING_INTERNAL = "internal"
     }
 
     val bufferProfile: Flow<BufferProfile> =
@@ -200,6 +209,55 @@ class SettingsStore(private val context: Context) {
                 ?: emptyList()
         }
 
+    /**
+     * Recording / DVR settings (v0.6.0).
+     *
+     * - Storage location: app-private external storage (default — the
+     *   TV's own storage, no permission needed) or app-private internal
+     *   storage. A user-picked folder is not offered: Fire TV has no
+     *   reliable folder picker for it.
+     * - Time-shift (pause live TV): the ring buffer that lets a paused
+     *   live channel resume from the paused point. On by default; it
+     *   costs bandwidth (the stream is fetched twice while watching)
+     *   and disk (one ring of segments, pruned as it grows).
+     * - Ring length: how far back the time-shift buffer keeps (15/30/60
+     *   minutes, default 30).
+     * - Retention: finished recordings older than this are deleted by
+     *   cleanup (7/14/30 days, default 30; 0 = keep forever).
+     * - Max recording length: one recording stops at this length
+     *   (60/120/240 minutes, default 120) so a forgotten recording
+     *   cannot fill the TV.
+     */
+    val recordingStorage: Flow<String> =
+        context.settingsDataStore.data.map { prefs ->
+            prefs[KEY_RECORDING_STORAGE]?.takeIf {
+                it == RECORDING_INTERNAL || it == RECORDING_EXTERNAL
+            } ?: RECORDING_EXTERNAL
+        }
+
+    val timeshiftEnabled: Flow<Boolean> =
+        context.settingsDataStore.data.map { prefs ->
+            prefs[KEY_TIMESHIFT_ENABLED] ?: true
+        }
+
+    val timeshiftMinutes: Flow<Int> =
+        context.settingsDataStore.data.map { prefs ->
+            prefs[KEY_TIMESHIFT_MINUTES]?.toIntOrNull()
+                ?.takeIf { it == 15 || it == 30 || it == 60 } ?: 30
+        }
+
+    val recordingRetentionDays: Flow<Int> =
+        context.settingsDataStore.data.map { prefs ->
+            prefs[KEY_RECORDING_RETENTION_DAYS]?.toIntOrNull()
+                ?.takeIf { it == 0 || it == 7 || it == 14 || it == 30 } ?: 30
+        }
+
+    val maxRecordingMinutes: Flow<Int> =
+        context.settingsDataStore.data.map { prefs ->
+            prefs[KEY_MAX_RECORDING_MINUTES]?.toIntOrNull()
+                ?.takeIf { it == 60 || it == 120 || it == 240 } ?: 120
+        }
+
     suspend fun setSourceEnabled(sourceId: Int, enabled: Boolean) {
         context.settingsDataStore.edit { prefs ->
             val current = prefs[KEY_DISABLED_SOURCES]
@@ -276,6 +334,39 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun setRecordingStorage(location: String) {
+        context.settingsDataStore.edit {
+            it[KEY_RECORDING_STORAGE] =
+                if (location == RECORDING_INTERNAL) RECORDING_INTERNAL
+                else RECORDING_EXTERNAL
+        }
+    }
+
+    suspend fun setTimeshiftEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[KEY_TIMESHIFT_ENABLED] = enabled }
+    }
+
+    suspend fun setTimeshiftMinutes(minutes: Int) {
+        context.settingsDataStore.edit {
+            it[KEY_TIMESHIFT_MINUTES] =
+                (if (minutes == 15 || minutes == 60) minutes else 30).toString()
+        }
+    }
+
+    suspend fun setRecordingRetentionDays(days: Int) {
+        context.settingsDataStore.edit {
+            it[KEY_RECORDING_RETENTION_DAYS] =
+                (if (days == 0 || days == 7 || days == 14) days else 30).toString()
+        }
+    }
+
+    suspend fun setMaxRecordingMinutes(minutes: Int) {
+        context.settingsDataStore.edit {
+            it[KEY_MAX_RECORDING_MINUTES] =
+                (if (minutes == 60 || minutes == 240) minutes else 120).toString()
+        }
+    }
+
     suspend fun addRecentSearch(query: String) {
         val clean = query.trim()
         if (clean.isEmpty()) return
@@ -327,7 +418,12 @@ class SettingsStore(private val context: Context) {
         val multiViewEnabled: Boolean,
         val multiViewLayout: Int = 2,
         val lockedCategories: Set<String>,
-        val lockedChannelIds: Set<Int>
+        val lockedChannelIds: Set<Int>,
+        val recordingStorage: String = RECORDING_EXTERNAL,
+        val timeshiftEnabled: Boolean = true,
+        val timeshiftMinutes: Int = 30,
+        val recordingRetentionDays: Int = 30,
+        val maxRecordingMinutes: Int = 120
     )
 
     suspend fun snapshotSettings(): SettingsSnapshot {
@@ -351,7 +447,17 @@ class SettingsStore(private val context: Context) {
                 ?.split("\u001f")?.filter { it.isNotEmpty() }?.toSet() ?: emptySet(),
             lockedChannelIds = prefs[KEY_LOCKED_CHANNELS]
                 ?.split(",")?.mapNotNull { it.trim().toIntOrNull() }?.toSet()
-                ?: emptySet()
+                ?: emptySet(),
+            recordingStorage = prefs[KEY_RECORDING_STORAGE]
+                ?.takeIf { it == RECORDING_INTERNAL || it == RECORDING_EXTERNAL }
+                ?: RECORDING_EXTERNAL,
+            timeshiftEnabled = prefs[KEY_TIMESHIFT_ENABLED] ?: true,
+            timeshiftMinutes = prefs[KEY_TIMESHIFT_MINUTES]?.toIntOrNull()
+                ?.takeIf { it == 15 || it == 30 || it == 60 } ?: 30,
+            recordingRetentionDays = prefs[KEY_RECORDING_RETENTION_DAYS]?.toIntOrNull()
+                ?.takeIf { it == 0 || it == 7 || it == 14 || it == 30 } ?: 30,
+            maxRecordingMinutes = prefs[KEY_MAX_RECORDING_MINUTES]?.toIntOrNull()
+                ?.takeIf { it == 60 || it == 120 || it == 240 } ?: 120
         )
     }
 
@@ -370,6 +476,11 @@ class SettingsStore(private val context: Context) {
             prefs[KEY_MULTIVIEW_LAYOUT] = snapshot.multiViewLayout.toString()
             prefs[KEY_LOCKED_CATEGORIES] = snapshot.lockedCategories.joinToString("\u001f")
             prefs[KEY_LOCKED_CHANNELS] = snapshot.lockedChannelIds.sorted().joinToString(",")
+            prefs[KEY_RECORDING_STORAGE] = snapshot.recordingStorage
+            prefs[KEY_TIMESHIFT_ENABLED] = snapshot.timeshiftEnabled
+            prefs[KEY_TIMESHIFT_MINUTES] = snapshot.timeshiftMinutes.toString()
+            prefs[KEY_RECORDING_RETENTION_DAYS] = snapshot.recordingRetentionDays.toString()
+            prefs[KEY_MAX_RECORDING_MINUTES] = snapshot.maxRecordingMinutes.toString()
         }
     }
 }

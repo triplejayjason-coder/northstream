@@ -16,8 +16,8 @@ android {
         applicationId = "ca.goattees.northstream"
         minSdk = 21
         targetSdk = 34
-        versionCode = 11
-        versionName = "0.5.0"
+        versionCode = 12
+        versionName = "0.6.0"
 
         // Read-only public API token (see plan §14: an APK secret is not
         // confidential — this token grants read-only access to public data

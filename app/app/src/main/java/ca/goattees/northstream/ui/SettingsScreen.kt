@@ -39,16 +39,16 @@ import java.util.Locale
 /** One entry in the settings hub list. */
 data class SettingsSection(val id: String, val title: String, val summary: String)
 
-/** All settings sections (v0.4.0, TiviMate-style). Recording is NOT
- * here — it is a gated later phase and gets no menu entries, no fakes,
- * no placeholders. Catch-up and VOD arrived in v0.5.0 (catch-up from
- * the guide, VOD from the Movies screen on Home); reminders live in
- * their own section below. */
+/** All settings sections (v0.4.0, TiviMate-style). Recording arrived in
+ * v0.6.0 (its own section below); catch-up and VOD arrived in v0.5.0
+ * (catch-up from the guide, VOD from the Movies / Series screens on
+ * Home); reminders live in their own section below. */
 val SETTINGS_SECTIONS = listOf(
     SettingsSection("appearance", "Appearance", "Theme, accent and clock format"),
     SettingsSection("playback", "Playback", "Audio and subtitles, aspect ratio, speed, buffer profile, decoder fallback, MultiView"),
     SettingsSection("guide", "TV Guide", "Guide options and refresh, catch-up note"),
     SettingsSection("reminders", "Reminders", "Programme reminders — alerts while the app is running"),
+    SettingsSection("recordings", "Recordings", "Recorded programmes, scheduled and series recordings, storage and time-shift"),
     SettingsSection("playlists", "Playlists", "Your own playlists and subscriptions, on this device only"),
     SettingsSection("channels", "Channel management", "Favorites, hiding, renaming, order and locks"),
     SettingsSection("sources", "Sources", "Which services' channels are shown"),
