@@ -56,6 +56,7 @@ import ca.goattees.northstream.ui.UpdatesScreen
 import ca.goattees.northstream.ui.VpnScreen
 import ca.goattees.northstream.ui.friendlySourceName
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -703,7 +704,7 @@ class MainActivity : ComponentActivity() {
     private fun refreshGuide() {
         lifecycleScope.launch {
             val hoursAhead = runCatching {
-                kotlinx.coroutines.flow.first(settingsStore.guideHoursAhead)
+                settingsStore.guideHoursAhead.first()
             }.getOrDefault(6)
             val nowSec = System.currentTimeMillis() / 1_000
             val fromSec = nowSec - 3_600
@@ -1155,17 +1156,17 @@ class MainActivity : ComponentActivity() {
     private fun tryPlayChannel(channel: Channel) {
         lifecycleScope.launch {
             val pin = runCatching {
-                kotlinx.coroutines.flow.first(settingsStore.parentalPinHash)
+                settingsStore.parentalPinHash.first()
             }.getOrNull()
             if (pin == null) {
                 playChannel(channel)
                 return@launch
             }
             val lockedCats = runCatching {
-                kotlinx.coroutines.flow.first(settingsStore.lockedCategories)
+                settingsStore.lockedCategories.first()
             }.getOrDefault(emptySet())
             val lockedIds = runCatching {
-                kotlinx.coroutines.flow.first(settingsStore.lockedChannelIds)
+                settingsStore.lockedChannelIds.first()
             }.getOrDefault(emptySet())
             val channelLocked = channel.id in lockedIds ||
                 (channel.categories?.any { it.trim() in lockedCats } == true)
@@ -1186,10 +1187,10 @@ class MainActivity : ComponentActivity() {
         engine.playChannel(streams, label = displayName(channel))
         lifecycleScope.launch {
             val aspect = runCatching {
-                kotlinx.coroutines.flow.first(settingsStore.aspectMode)
+                settingsStore.aspectMode.first()
             }.getOrDefault(AspectMode.DEFAULT)
             val speed = runCatching {
-                kotlinx.coroutines.flow.first(settingsStore.playbackSpeed)
+                settingsStore.playbackSpeed.first()
             }.getOrDefault(1.0f)
             applyPlaybackSettings(aspect, speed)
         }

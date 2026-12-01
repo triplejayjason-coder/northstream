@@ -11,7 +11,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -463,14 +462,14 @@ class PlaybackEngine(
                             audio += option
                             if (!isDisabled &&
                                 selector.parameters.getSelectionOverride(renderer, groups)
-                                    ?.let { it.trackIndices.contains(trackIndex) } == true
+                                    ?.containsTrack(trackIndex) == true
                             ) selectedAudio = option
                         }
                         C.TRACK_TYPE_TEXT -> {
                             subtitles += option
                             if (!isDisabled &&
                                 selector.parameters.getSelectionOverride(renderer, groups)
-                                    ?.let { it.trackIndices.contains(trackIndex) } == true
+                                    ?.containsTrack(trackIndex) == true
                             ) selectedSubtitle = option
                         }
                     }
@@ -504,7 +503,7 @@ class PlaybackEngine(
         params.setSelectionOverride(
             option.rendererIndex,
             groups,
-            TrackSelectionOverride(groups.get(option.groupIndex), option.trackIndex)
+            DefaultTrackSelector.SelectionOverride(option.groupIndex, option.trackIndex)
         )
         selector.parameters = params.build()
     }
@@ -529,7 +528,7 @@ class PlaybackEngine(
         params.setSelectionOverride(
             option.rendererIndex,
             groups,
-            TrackSelectionOverride(groups.get(option.groupIndex), option.trackIndex)
+            DefaultTrackSelector.SelectionOverride(option.groupIndex, option.trackIndex)
         )
         selector.parameters = params.build()
     }

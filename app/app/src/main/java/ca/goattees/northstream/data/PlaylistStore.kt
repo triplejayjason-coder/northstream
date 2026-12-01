@@ -187,7 +187,7 @@ class PlaylistStore(private val cache: ChannelCache) {
                 "No live channels found — check the login and that the account has live TV"
             )
         }
-        return out
+        out
     }
 
     private fun getJson(url: String): List<kotlinx.serialization.json.JsonElement> {
