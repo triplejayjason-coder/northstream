@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>North Streams — Watch in your browser</title>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
+<style>
+  :root { --red: #e30613; --bg: #0a0a0a; --surface: #1a1a1a; --muted: #141414;
+          --border: #333; --text: #fff; --secondary: #e0e0e0; --dim: #b0b0b0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  header { padding: 18px 20px 10px; border-bottom: 1px solid var(--border); }
+  header h1 { margin: 0; font-size: 28px; letter-spacing: .5px; }
+  header h1 span { color: var(--red); }
+  header p { margin: 4px 0 0; color: var(--dim); font-size: 14px; }
+  nav { display: flex; gap: 8px; padding: 12px 20px; flex-wrap: wrap; }
+  nav button, .btn { background: var(--surface); color: var(--text);
+    border: 1px solid var(--border); border-radius: 24px; padding: 9px 18px;
+    font-size: 15px; cursor: pointer; }
+  nav button.active, .btn.primary { background: var(--red); border-color: var(--red); }
+  .btn:disabled { opacity: .5; cursor: default; }
+  main { padding: 0 20px 40px; max-width: 1200px; margin: 0 auto; }
+  .status { color: var(--dim); font-size: 14px; margin: 8px 0; }
+  .status.warn { color: #ffc107; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; }
+  @media (max-width: 820px) { .layout { grid-template-columns: 1fr; } }
+  video { width: 100%; background: #000; border-radius: 16px; aspect-ratio: 16/9; }
+  .now { margin: 10px 0 4px; font-size: 18px; font-weight: 600; }
+  .next { color: var(--dim); font-size: 14px; margin: 0 0 12px; }
+  input[type="search"], input[type="text"] { width: 100%; background: var(--surface);
+    color: var(--text); border: 1px solid var(--border); border-radius: 12px;
+    padding: 11px 14px; font-size: 16px; margin-bottom: 10px; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .chip { background: var(--surface); border: 1px solid var(--border); color: var(--text);
+    border-radius: 24px; padding: 6px 13px; font-size: 14px; cursor: pointer; }
+  .chip.active { background: var(--red); border-color: var(--red); }
+  .list { display: flex; flex-direction: column; gap: 8px; max-height: 70vh; overflow-y: auto; }
+  .row { background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+    padding: 12px 14px; cursor: pointer; text-align: left; color: var(--text); width: 100%; }
+  .row:hover, .row.playing { border-color: var(--red); }
+  .row .name { font-size: 16px; font-weight: 600; }
+  .row .sub { font-size: 13px; color: var(--dim); margin-top: 2px; }
+  .row .nowline { font-size: 14px; color: var(--secondary); margin-top: 4px; }
+  .star { background: none; border: none; color: var(--dim); font-size: 18px; cursor: pointer;
+    float: right; padding: 0 0 0 8px; }
+  .star.fav { color: var(--red); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 14px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+    overflow: hidden; cursor: pointer; color: var(--text); padding: 0; text-align: left; }
+  .card img { width: 100%; aspect-ratio: 4/3; object-fit: cover; display: block; background: var(--muted); }
+  .card .t { padding: 10px 12px; font-size: 15px; font-weight: 600; }
+  .card .m { padding: 0 12px 12px; font-size: 13px; color: var(--dim); }
+  .detail { background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+    padding: 18px; margin-bottom: 16px; }
+  .detail img { max-width: 100%; border-radius: 12px; margin: 10px 0; }
+  .detail p { color: var(--secondary); font-size: 15px; line-height: 1.5; }
+  .limits { margin-top: 36px; border: 1px solid var(--border); border-radius: 16px;
+    padding: 18px; background: var(--muted); }
+  .limits h2 { margin-top: 0; font-size: 18px; }
+  .limits li { color: var(--secondary); font-size: 15px; line-height: 1.6; }
+  .ep { display: block; width: 100%; text-align: left; background: var(--surface);
+    border: 1px solid var(--border); color: var(--text); border-radius: 12px;
+    padding: 10px 14px; margin-bottom: 8px; font-size: 15px; cursor: pointer; }
+  h2.sec { font-size: 18px; margin: 22px 0 10px; color: var(--dim); }
+  footer { padding: 20px; color: var(--dim); font-size: 13px; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>North <span>Streams</span></h1>
+  <p>by Triplejay Marketing Solutions, a Goat-tees.ca open source project</p>
+</header>
+<nav>
+  <button id="tab-live" class="active" onclick="showTab('live')">Live TV</button>
+  <button id="tab-movies" onclick="showTab('movies')">Movies</button>
+  <button id="tab-series" onclick="showTab('series')">Series</button>
+</nav>
+<main>
+  <section id="view-live">
+    <div class="layout">
+      <div>
+        <video id="player" controls playsinline></video>
+        <div class="now" id="now-playing">Pick a channel to start watching.</div>
+        <p class="next" id="now-next"></p>
+        <p class="status" id="player-status"></p>
+      </div>
+      <div>
+        <input type="search" id="channel-search" placeholder="Search channels…" oninput="renderChannels()">
+        <div class="chips" id="service-chips"></div>
+        <label style="display:block;margin-bottom:10px;font-size:15px;">
+          <input type="checkbox" id="fav-only" onchange="renderChannels()"> Favourites only
+        </label>
+        <p class="status" id="channel-status">Loading channels…</p>
+        <div class="list" id="channel-list"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-movies" style="display:none;">
+    <input type="search" id="movie-search" placeholder="Search feature films…" onkeydown="if(event.key==='Enter') loadMovies()">
+    <button class="btn primary" onclick="loadMovies()">Search</button>
+    <button class="btn" onclick="document.getElementById('movie-search').value='';loadMovies()">Browse all</button>
+    <p class="status" id="movie-status">Loading films…</p>
+    <div id="movie-detail"></div>
+    <div class="grid" id="movie-grid"></div>
+  </section>
+
+  <section id="view-series" style="display:none;">
+    <input type="search" id="series-search" placeholder="Search classic TV…" onkeydown="if(event.key==='Enter') loadSeries()">
+    <button class="btn primary" onclick="loadSeries()">Search</button>
+    <button class="btn" onclick="document.getElementById('series-search').value='';loadSeries()">Browse all</button>
+    <p class="status" id="series-status">Loading series…</p>
+    <div id="series-detail"></div>
+    <div id="series-list"></div>
+  </section>
+
+  <section class="limits">
+    <h2>What this page does — and does not do</h2>
+    <ul>
+      <li>Live TV, the TV guide (now/next), favourites (saved in this browser only), and Internet Archive movies &amp; series — the same free catalogue as the North Streams app.</li>
+      <li><strong>No user playlists:</strong> browsers block cross-origin playlist fetches, so M3U / Xtream / Stalker logins cannot be added here. They work in the Android app.</li>
+      <li><strong>No recording / DVR, no reminders, no MultiView, no parental PIN, no Companion remote control.</strong> Those live in the Android app (recording and MultiView are TV-only).</li>
+      <li>Series are grouped only where the uploader-written title carries an explicit season/episode marker (“S01E03”, “Season 1 Episode 3”, “Ep03”). A title with no marker is shown under “Single titles” — never forced into a series.</li>
+      <li>Some streams need referrer / user-agent headers a browser cannot send, so a channel that plays in the app may not play here. If a channel fails, the page tries its next stream automatically.</li>
+    </ul>
+  </section>
+</main>
+<footer>North Streams — free, legally accessible live TV. Sources: Pluto TV, Plex, Samsung TV Plus, Xumo Play, iptv-org. Movies &amp; series: Internet Archive (public domain).</footer>
+
+<script>
+"use strict";
+/* ------------------------------------------------------------------ API --
+ * The API token below is the same public read-only token the North
+ * Streams Android app ships with (plan §14: public knowledge by
+ * design). It grants read-only access to public data only — the
+ * channel list, the guide and the source list — and the API rate-limits
+ * it. It is not a secret, it is not an account, and it cannot change,
+ * add or delete anything. It appears here, in this one clearly-marked
+ * constant, and nowhere else in this file. This page is hosted on
+ * northstream.goat-tees.ca, same-origin with the API, so no CORS
+ * issue arises. Archive.org search sends Access-Control-Allow-Origin: *
+ * (verified 2026-12-01), so Movies/Series search works cross-origin.
+ */
+const API_TOKEN = "417ccf8a6b2cee29484935021204c7a56ec0f7f963799fe58cc9860b5ab991a6";
+const API_BASE = "/api/v1";
+const ARCHIVE = "https://archive.org";
+
+const $ = id => document.getElementById(id);
+const FAV_KEY = "northstreams.favourites.v1";
+
+let channels = [];          // catalogue channels from the API
+let guideByChannel = {};    // channel id -> programmes
+let sources = [];
+let currentChannel = null;
+let currentStreamIndex = 0;
+let hls = null;
+let activeService = null;   // null = all services
+let moviesLoaded = false, seriesLoaded = false;
+let playableUrls = {};   // Archive identifier -> direct MP4 URL (this page load only)
+
+function loadFavourites() {
+  try { return JSON.parse(localStorage.getItem(FAV_KEY) || "[]"); }
+  catch (e) { return []; }
+}
+function saveFavourites(ids) {
+  try { localStorage.setItem(FAV_KEY, JSON.stringify(ids)); } catch (e) {}
+}
+function isFavourite(id) { return loadFavourites().includes(id); }
+function toggleFavourite(id) {
+  const favs = loadFavourites();
+  const i = favs.indexOf(id);
+  if (i >= 0) favs.splice(i, 1); else favs.push(id);
+  saveFavourites(favs);
+  renderChannels();
+}
+
+async function api(path) {
+  const res = await fetch(API_BASE + path, {
+    headers: { "Authorization": "Bearer " + API_TOKEN }
+  });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return res.json();
+}
+function payloadArray(body, key) {
+  if (Array.isArray(body)) return body;
+  if (body && Array.isArray(body[key])) return body[key];
+  return [];
+}
+function fmtClock(unixSec) {
+  return new Date(unixSec * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, c =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function friendlySource(name) {
+  return { "pluto-tv-ca": "Pluto TV", "plex-ca": "Plex",
+    "samsungtvplus-ca": "Samsung TV Plus", "xumo-play": "Xumo Play",
+    "iptv-org": "iptv-org" }[name] || name || "Unknown source";
+}
+
+/* ------------------------------------------------------------- live TV -- */
+async function loadCatalogue() {
+  try {
+    const body = await api("/channels");
+    channels = payloadArray(body, "channels");
+    $("channel-status").textContent = channels.length + " channel(s)";
+    try {
+      const src = await api("/sources");
+      sources = payloadArray(src, "sources");
+    } catch (e) { /* sources are a label only; the list still works */ }
+    renderServiceChips();
+    renderChannels();
+    loadGuide();
+  } catch (e) {
+    $("channel-status").textContent = "Backend unavailable (" + e.message + ") — try reloading the page.";
+    $("channel-status").classList.add("warn");
+  }
+}
+
+async function loadGuide() {
+  // Same batching as the app: 250 channels per call, so the guide is
+  // never truncated by the API's programme cap.
+  const nowSec = Math.floor(Date.now() / 1000);
+  const from = nowSec - 3600, to = nowSec + 6 * 3600;
+  const ids = channels.map(c => c.id);
+  for (let i = 0; i < ids.length; i += 250) {
+    const batch = ids.slice(i, i + 250);
+    try {
+      const body = await api("/guide?from=" + from + "&to=" + to +
+        "&channel_ids=" + batch.join(","));
+      for (const gc of payloadArray(body, "channels")) {
+        guideByChannel[gc.channel_id] = gc.programmes || [];
+      }
+    } catch (e) { break; /* keep whatever guide arrived; rows show without now/next */ }
+  }
+  renderChannels();
+  updateNowNext();
+}
+
+function programmeNow(channelId) {
+  const now = Math.floor(Date.now() / 1000);
+  return (guideByChannel[channelId] || []).find(p => p.start <= now && now < p.stop) || null;
+}
+function programmeNext(channelId) {
+  const now = Math.floor(Date.now() / 1000);
+  return (guideByChannel[channelId] || []).find(p => p.start > now) || null;
+}
+function updateNowNext() {
+  if (!currentChannel) return;
+  const now = programmeNow(currentChannel.id), next = programmeNext(currentChannel.id);
+  $("now-playing").textContent = currentChannel.name +
+    (now ? " — " + now.title : "");
+  $("now-next").textContent = next ? "Next: " + next.title + " (" + fmtClock(next.start) + ")" : "";
+}
+
+function renderServiceChips() {
+  const names = [];
+  for (const c of channels) for (const s of (c.streams || [])) {
+    const n = friendlySource(s.source_name);
+    if (!names.includes(n)) names.push(n);
+  }
+  const el = $("service-chips");
+  el.innerHTML = "";
+  const all = document.createElement("button");
+  all.className = "chip" + (activeService === null ? " active" : "");
+  all.textContent = "All";
+  all.onclick = () => { activeService = null; renderServiceChips(); renderChannels(); };
+  el.appendChild(all);
+  for (const n of names) {
+    const b = document.createElement("button");
+    b.className = "chip" + (activeService === n ? " active" : "");
+    b.textContent = n;
+    b.onclick = () => { activeService = n; renderServiceChips(); renderChannels(); };
+    el.appendChild(b);
+  }
+}
+
+function visibleChannels() {
+  const q = $("channel-search").value.trim().toLowerCase();
+  const favOnly = $("fav-only").checked;
+  return channels.filter(c => {
+    if (favOnly && !isFavourite(c.id)) return false;
+    if (activeService && !(c.streams || []).some(s => friendlySource(s.source_name) === activeService)) return false;
+    if (q && !(c.name || "").toLowerCase().includes(q) &&
+        !((c.categories || []).join(" ").toLowerCase().includes(q))) return false;
+    return true;
+  });
+}
+
+function renderChannels() {
+  const list = visibleChannels();
+  const el = $("channel-list");
+  el.innerHTML = "";
+  for (const c of list.slice(0, 500)) {
+    const row = document.createElement("button");
+    row.className = "row" + (currentChannel && currentChannel.id === c.id ? " playing" : "");
+    const now = programmeNow(c.id);
+    const src = (c.streams || [])[0];
+    row.innerHTML =
+      '<span class="star' + (isFavourite(c.id) ? " fav" : "") + '" data-star="' + c.id + '">' +
+      (isFavourite(c.id) ? "★" : "☆") + "</span>" +
+      '<span class="name">' + esc(c.name || ("Channel " + c.id)) + "</span>" +
+      '<span class="sub">' + esc(src ? friendlySource(src.source_name) : "") + "</span>" +
+      (now ? '<span class="nowline">Now: ' + esc(now.title) + "</span>" : "");
+    row.onclick = ev => {
+      if (ev.target.dataset.star) { toggleFavourite(c.id); return; }
+      playChannel(c);
+    };
+    el.appendChild(row);
+  }
+  if (list.length > 500) {
+    const more = document.createElement("p");
+    more.className = "status";
+    more.textContent = "Showing the first 500 of " + list.length + " — narrow the search to see the rest.";
+    el.appendChild(more);
+  }
+}
+
+function playChannel(channel) {
+  currentChannel = channel;
+  currentStreamIndex = 0;
+  $("now-playing").textContent = channel.name;
+  $("now-next").textContent = "";
+  updateNowNext();
+  renderChannels();
+  playCurrentStream();
+}
+
+function playCurrentStream() {
+  const video = $("player");
+  const streams = (currentChannel.streams || []).filter(s => s.url);
+  if (!streams.length) {
+    $("player-status").textContent = "This channel has no playable stream.";
+    return;
+  }
+  const stream = streams[Math.min(currentStreamIndex, streams.length - 1)];
+  $("player-status").textContent = "Loading " + currentChannel.name +
+    (streams.length > 1 ? " (stream " + (currentStreamIndex + 1) + " of " + streams.length + ")…" : "…");
+  if (hls) { hls.destroy(); hls = null; }
+  const url = stream.url;
+  const isHls = /\.m3u8(\?|$)/i.test(url) || !/\.(mp4|mp3|ts)(\?|$)/i.test(url);
+  if (isHls && window.Hls && Hls.isSupported()) {
+    hls = new Hls({ maxBufferLength: 30 });
+    hls.loadSource(url);
+    hls.attachMedia(video);
+    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      $("player-status").textContent = "";
+      video.play().catch(() => {});
+    });
+    hls.on(Hls.Events.ERROR, (event, data) => {
+      if (!data.fatal) return;
+      // Stream fallback, same idea as the app: try the next stream.
+      if (currentStreamIndex + 1 < streams.length) {
+        currentStreamIndex++;
+        playCurrentStream();
+      } else {
+        $("player-status").textContent = "Could not play this channel (" + (data.details || "stream error") + ").";
+      }
+    });
+  } else {
+    // Native playback (Safari HLS, or a plain MP4).
+    video.src = url;
+    video.play().catch(() => {
+      if (currentStreamIndex + 1 < streams.length) {
+        currentStreamIndex++;
+        playCurrentStream();
+      } else {
+        $("player-status").textContent = "Could not play this channel.";
+      }
+    });
+    video.onplaying = () => { $("player-status").textContent = ""; };
+  }
+  video.onerror = () => {
+    if (currentStreamIndex + 1 < streams.length) {
+      currentStreamIndex++;
+      playCurrentStream();
+    }
+  };
+}
+
+/* ------------------------------------------------------- tabs + archive -- */
+function showTab(tab) {
+  for (const t of ["live", "movies", "series"]) {
+    $("view-" + t).style.display = t === tab ? "" : "none";
+    $("tab-" + t).classList.toggle("active", t === tab);
+  }
+  if (tab === "movies" && !moviesLoaded) loadMovies();
+  if (tab === "series" && !seriesLoaded) loadSeries();
+}
+
+function archiveSearchUrl(collection, query, extra) {
+  const q = !query.trim()
+    ? "collection:" + collection + (extra || "")
+    : "collection:" + collection + (extra || "") +
+      " AND title:(" + query.trim().replace(/[()"]/g, "") + ")";
+  return ARCHIVE + "/advancedsearch.php?q=" + encodeURIComponent(q) +
+    "&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=description" +
+    "&fl%5B%5D=creator&fl%5B%5D=year" +
+    "&rows=50&page=1&output=json&sort%5B%5D=downloads+desc";
+}
+function firstString(v) {
+  if (Array.isArray(v)) return v[0] || null;
+  return (typeof v === "string" && v.trim()) ? v : null;
+}
+async function archiveSearch(collection, query, extra) {
+  const res = await fetch(archiveSearchUrl(collection, query, extra));
+  if (!res.ok) throw new Error("Archive.org returned HTTP " + res.status);
+  const body = await res.json();
+  const docs = (((body || {}).response || {}).docs) || [];
+  return {
+    total: (((body || {}).response || {}).numFound) || 0,
+    movies: docs.map(d => ({
+      identifier: d.identifier,
+      title: firstString(d.title) || d.identifier,
+      description: firstString(d.description),
+      creator: firstString(d.creator),
+      year: firstString(d.year)
+    })).filter(m => m.identifier)
+  };
+}
+async function playableMp4(identifier) {
+  const res = await fetch(ARCHIVE + "/metadata/" + encodeURIComponent(identifier));
+  if (!res.ok) return null;
+  const body = await res.json();
+  const mp4s = ((body || {}).files || [])
+    .filter(f => f.name && /\.mp4$/i.test(f.name))
+    .map(f => ({ name: f.name, format: (f.format || "").toLowerCase(), size: f.size || 0 }));
+  if (!mp4s.length) return null;
+  const preferred = mp4s.filter(f =>
+    f.format.includes("h.264") || f.format.includes("h264") ||
+    f.format.includes("mpeg4") || f.format.includes("mpeg-4"));
+  const pick = (preferred.length ? preferred : mp4s)
+    .sort((a, b) => b.size - a.size)[0];
+  return ARCHIVE + "/download/" + encodeURIComponent(identifier) + "/" +
+    encodeURIComponent(pick.name).replace(/%20/g, "%20");
+}
+
+/* Series grouping — a direct port of ArchiveClient.groupSeriesEpisodes
+ * (app-side, v0.6.0). Only uploader-written title markers group a
+ * title into a series; a title with no marker is never forced in. */
+function parseEpisodeMarker(title) {
+  let m = title.match(/\bs(\d{1,2})\s*e(\d{1,2})\b/i) ||
+    title.match(/\bseason\s+(\d{1,2})\s*(?:,|&)?\s*episode\s+(\d{1,2})\b/i);
+  if (m) {
+    const [series, epTitle] = splitSeriesTitle(title, m.index, m[0].length);
+    return { series, season: parseInt(m[1], 10), episode: parseInt(m[2], 10),
+             episodeTitle: epTitle || ("Episode " + parseInt(m[2], 10)) };
+  }
+  m = title.match(/\bep\.?\s*(\d{1,3})\b/i) ||
+    title.match(/\bepisode\s+(\d{1,3})\b/i);
+  if (m) {
+    const [series, epTitle] = splitSeriesTitle(title, m.index, m[0].length);
+    return { series, season: null, episode: parseInt(m[1], 10),
+             episodeTitle: epTitle || ("Episode " + parseInt(m[1], 10)) };
+  }
+  return null;
+}
+function splitSeriesTitle(title, markerStart, markerLen) {
+  const pre = title.slice(0, markerStart).trim();
+  const post = title.slice(markerStart + markerLen).trim()
+    .replace(/^[-:–—,]+/, "").trim();
+  if (!post) {
+    let best = null;
+    for (const s of [" - ", " : ", " — ", " – "]) {
+      const idx = pre.lastIndexOf(s);
+      if (idx > 0 && (!best || idx > best.idx)) best = { idx, s };
+    }
+    if (best) {
+      const series = pre.slice(0, best.idx).trim();
+      const epTitle = pre.slice(best.idx + best.s.length).trim();
+      if (series && epTitle) return [series, epTitle];
+    }
+  }
+  return [pre.replace(/[-:–—,\s]+$/, "").trim(), post];
+}
+function normalizeSeriesName(name) {
+  return name.toLowerCase().trim().replace(/^the\s+/, "")
+    .replace(/[^\p{L}\p{N}]/gu, "");
+}
+function groupSeriesEpisodes(movies, totalFound) {
+  const grouped = new Map(), displayNames = new Map(), ungrouped = [];
+  for (const movie of movies) {
+    const parsed = parseEpisodeMarker(movie.title);
+    if (!parsed) { ungrouped.push(movie); continue; }
+    const key = normalizeSeriesName(parsed.series);
+    if (!key) { ungrouped.push(movie); continue; }
+    if (!displayNames.has(key)) displayNames.set(key, parsed.series);
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push({
+      movie, season: parsed.season, episode: parsed.episode,
+      episodeTitle: parsed.episodeTitle,
+      label: parsed.season != null
+        ? "S" + parsed.season + " E" + parsed.episode
+        : "E" + parsed.episode
+    });
+  }
+  const groups = [...grouped.entries()].map(([key, eps]) => ({
+    key, name: displayNames.get(key) || key,
+    episodes: eps.sort((a, b) =>
+      ((a.season == null) - (b.season == null)) ||
+      ((a.season || 0) - (b.season || 0)) ||
+      (a.episode - b.episode))
+  })).sort((a, b) => b.episodes.length - a.episodes.length);
+  return { groups, ungrouped, totalFound, partial: totalFound > movies.length };
+}
+
+/* Movies */
+async function loadMovies() {
+  moviesLoaded = true;
+  const q = $("movie-search").value;
+  $("movie-status").textContent = "Loading films…";
+  $("movie-detail").innerHTML = "";
+  try {
+    const { movies } = await archiveSearch("feature_films", q, "");
+    $("movie-status").textContent = movies.length
+      ? movies.length + " film(s) — Internet Archive, public-domain feature films"
+      : "No films found — try a different search.";
+    const grid = $("movie-grid");
+    grid.innerHTML = "";
+    for (const m of movies) grid.appendChild(movieCard(m));
+  } catch (e) {
+    $("movie-status").textContent = "Could not load films: " + e.message;
+  }
+}
+function movieCard(m) {
+  const b = document.createElement("button");
+  b.className = "card";
+  b.innerHTML = '<img loading="lazy" src="' + ARCHIVE + "/services/img/" +
+    encodeURIComponent(m.identifier) + '" alt="">' +
+    '<div class="t">' + esc(m.title) + "</div>" +
+    '<div class="m">' + esc([m.year, m.creator].filter(Boolean).join(" · ")) + "</div>";
+  b.onclick = () => showMovieDetail(m);
+  return b;
+}
+async function showMovieDetail(m, episodeLabel) {
+  const el = $("movie-detail");
+  el.innerHTML = '<div class="detail"><h2 style="margin:0 0 6px;">' + esc(m.title) + "</h2>" +
+    (episodeLabel ? "<p class='status'>" + esc(episodeLabel) + "</p>" : "") +
+    "<p class='status'>Loading…</p></div>";
+  const url = await playableMp4(m.identifier);
+  // The playable URL is kept in JS memory, never embedded in an
+  // attribute string — a URL must not be re-parsed out of HTML.
+  if (url) playableUrls[m.identifier] = url;
+  el.innerHTML = '<div class="detail"><h2 style="margin:0 0 6px;">' + esc(m.title) + "</h2>" +
+    (episodeLabel ? "<p class='status'>" + esc(episodeLabel) + "</p>" : "") +
+    '<img src="' + ARCHIVE + "/services/img/" + encodeURIComponent(m.identifier) + '" alt="">' +
+    (m.description ? "<p>" + esc(m.description) + "</p>" : "") +
+    (url
+      ? '<p><button class="btn primary" onclick="playArchive(\'' +
+        esc(m.identifier) + "')\">▶ Play</button></p>"
+      : "<p class='status warn'>This film has no playable MP4 on the Archive.</p>") +
+    "</div>";
+  el.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+function playArchive(identifier) {
+  const url = playableUrls[identifier];
+  if (!url) return;
+  // The movie plays in the Live TV player (same <video> element):
+  // switch to the Live tab so it is visible, then play natively.
+  showTab("live");
+  currentChannel = null;
+  renderChannels();
+  if (hls) { hls.destroy(); hls = null; }
+  const video = $("player");
+  video.src = url;
+  $("now-playing").textContent = "Playing from the Internet Archive";
+  $("now-next").textContent = "";
+  $("player-status").textContent = "";
+  video.play().catch(() => {
+    $("player-status").textContent = "The browser would not start playback — press play on the video.";
+  });
+}
+
+/* Series */
+async function loadSeries() {
+  seriesLoaded = true;
+  const q = $("series-search").value;
+  $("series-status").textContent = "Loading series…";
+  $("series-detail").innerHTML = "";
+  try {
+    const { movies, total } = await archiveSearch("classic_tv", q, " AND mediatype:movies");
+    const result = groupSeriesEpisodes(movies, total);
+    $("series-status").textContent =
+      result.groups.length + " series · " + result.ungrouped.length +
+      " single title(s) — Internet Archive, classic TV" +
+      (result.partial ? " — more episodes may exist; narrow the search to see the rest." : "");
+    const el = $("series-list");
+    el.innerHTML = "";
+    for (const g of result.groups) {
+      const b = document.createElement("button");
+      b.className = "row";
+      b.innerHTML = '<span class="name">' + esc(g.name) + "</span>" +
+        '<span class="sub">' + g.episodes.length + " episode(s) · " +
+        new Set(g.episodes.map(e => e.season)).size + " season(s)</span>";
+      b.onclick = () => showSeriesDetail(g);
+      el.appendChild(b);
+    }
+    if (result.ungrouped.length) {
+      const h = document.createElement("h2");
+      h.className = "sec";
+      h.textContent = "Single titles — the Archive gives no season/episode structure for these";
+      el.appendChild(h);
+      for (const m of result.ungrouped) el.appendChild(movieCard(m));
+    }
+  } catch (e) {
+    $("series-status").textContent = "Could not load series: " + e.message;
+  }
+}
+function showSeriesDetail(g) {
+  const el = $("series-detail");
+  let html = '<div class="detail"><h2 style="margin:0 0 10px;">' + esc(g.name) + "</h2>";
+  const seasons = [...new Set(g.episodes.map(e => e.season))]
+    .sort((a, b) => ((a == null) - (b == null)) || ((a || 0) - (b || 0)));
+  for (const s of seasons) {
+    html += "<h2 class='sec'>" + (s == null ? "Season unknown" : "Season " + s) + "</h2>";
+    for (const ep of g.episodes.filter(e => e.season === s)) {
+      html += '<button class="ep" data-id="' + esc(ep.movie.identifier) +
+        '" data-label="' + esc(ep.label + " · " + ep.episodeTitle) + '">' +
+        esc(ep.label + " · " + ep.episodeTitle) + "</button>";
+    }
+  }
+  html += "</div>";
+  el.innerHTML = html;
+  el.querySelectorAll(".ep").forEach(btn => {
+    btn.onclick = () => {
+      const id = btn.dataset.id;
+      showMovieDetail({
+        identifier: id,
+        title: g.episodes.find(e => e.movie.identifier === id).movie.title,
+        description: g.episodes.find(e => e.movie.identifier === id).movie.description,
+        creator: null, year: null
+      }, btn.dataset.label);
+    };
+  });
+  el.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+loadCatalogue();
+</script>
+</body>
+</html>

@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- TV app: leanback required, no touchscreen needed -->
+    <!-- TV app: leanback declared but not required (v0.7.0) — the
+         shared APK also installs on phones, where PhoneMainActivity
+         is the launcher. The TV still has leanback; this changes
+         nothing on the TV. -->
     <uses-feature
         android:name="android.software.leanback"
-        android:required="true" />
+        android:required="false" />
     <uses-feature
         android:name="android.hardware.touchscreen"
         android:required="false" />
@@ -53,14 +56,28 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
-            <!-- Visible on phone/tablet launchers too (handy for testing) -->
+            <!-- NOTE: deliberately NO CATEGORY_HOME filter. NorthStream is an
+                 app, not a launcher. It never calls set-home-activity and
+                 never touches any launcher. -->
+            <!-- NOTE (v0.7.0): the CATEGORY_LAUNCHER filter that used to
+                 be here was removed — PhoneMainActivity carries it now.
+                 One launcher icon per device: leanback launchers show
+                 MainActivity, phone launchers show PhoneMainActivity. -->
+        </activity>
+
+        <!-- Phone app (v0.7.0): the full North Streams app for phones,
+             touch UI. No orientation lock — portrait lists, the player
+             rotates. It does NOT start the Companion server (TV-side
+             only) and has no recording, MultiView or VPN monitor. -->
+        <activity
+            android:name=".ui.phone.PhoneMainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|density|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- NOTE: deliberately NO CATEGORY_HOME filter. NorthStream is an
-                 app, not a launcher. It never calls set-home-activity and
-                 never touches any launcher. -->
         </activity>
 
         <!-- Open NorthStream when the TV finishes booting, ONLY if the
