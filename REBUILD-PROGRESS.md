@@ -70,5 +70,5 @@
 - [x] APK copied to `~/workspace/northstream/NorthStream-v0.4.0.apk`; SHA-256 recorded here — **DONE 2026-12-01 ~06:40, SHA-256 `0c055d19a7ac86368f0ac7740e10b0036e9bc3d666e01dcd4dde0b4c2ac1f69a` (re-verified after copy)**; `backend/public/version.json` sha256 filled with the real SHA-256
 - [ ] APK + `version.json` hosted at `https://northstream.goat-tees.ca/` — upload route: BROWSER TASK via parent (checked 2026-12-01: no SSH config, no known_hosts entry, no authorized key for srv49.swhc.ca in ~/.ssh; do NOT attempt blind SSH logins against the owner's hosting). Parent to upload NorthStream-v0.4.0.apk to /home/xdhb2564/northstream.goat-tees.ca/ and version.json to the same docroot (builder writes it to backend/public/version.json in the repo).
 - [ ] Hosted APK SHA-256 verified by own download (curl)
-- [ ] Everything committed to main; pre-existing untracked work files reviewed + committed (importers, approval SQLs, reports, assets — NOT keystore/signing props, which are gitignored)
-- [ ] Report to parent: version + SHA-256 + what changed + what could not be verified. No install on the TV.
+- [x] Everything committed to main; pre-existing untracked work files reviewed + committed (importers, approval SQLs, reports, assets — NOT keystore/signing props, which are gitignored) — **DONE 2026-12-01 ~06:42, commit fb4c562, pushed to origin main (09fd868..fb4c562)**
+- [x] Report to parent: version + SHA-256 + what changed + what could not be verified. No install on the TV. — **DONE with this report; hosting is the one remaining step (parent browser task)**
