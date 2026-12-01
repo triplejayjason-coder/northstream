@@ -403,6 +403,95 @@ fun StartupScreen(
     }
 }
 
+/** Companion phone remote (v0.6.1): pairing code + TV address + honest
+ * limits. The remote works only while North Streams is open on the TV
+ * — the server starts when the app opens and stops when it closes, so
+ * a closed app means the phone cannot connect, and the phone says so. */
+@Composable
+fun CompanionScreen(
+    tvIp: String?,
+    serverRunning: Boolean,
+    serverError: String?,
+    pairingCode: String?,
+    codeValidUntilText: String?,
+    paired: Boolean,
+    onGenerateCode: () -> Unit,
+    onUnpair: () -> Unit,
+    onBack: () -> Unit
+) {
+    SettingsPage(title = "Companion", onBack = onBack) {
+        Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            SettingsBody(
+                "Control North Streams from your phone with the " +
+                    "\"North Streams Remote\" app. The phone and the TV " +
+                    "must be on the same Wi-Fi network."
+            )
+            SettingsBody(
+                "TV address: ${tvIp ?: "not known — check the TV is on Wi-Fi"}"
+            )
+            SettingsBody(
+                if (serverRunning) {
+                    "Remote server: running on port 8091 — the phone can " +
+                        "connect while North Streams is open."
+                } else if (serverError != null) {
+                    "Remote server: could not start ($serverError). " +
+                        "The phone cannot connect until this is fixed."
+                } else {
+                    "Remote server: not running."
+                }
+            )
+            if (pairingCode != null) {
+                Text(
+                    text = pairingCode,
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontSize = 64.sp,
+                    color = Goat.Text
+                )
+                SettingsBody(
+                    "Enter this code in the phone app, with the TV " +
+                        "address above. The code works once only" +
+                        (if (codeValidUntilText != null) " and expires at $codeValidUntilText" else "") +
+                        ". Generating a new code cancels this one."
+                )
+            } else {
+                SettingsBody(
+                    "No pairing code on screen. Generate one, then enter " +
+                        "it in the phone app within 5 minutes."
+                )
+            }
+            Button(onClick = onGenerateCode) {
+                Text(
+                    if (pairingCode != null) "Generate a new code" else "Generate pairing code",
+                    fontSize = 18.sp
+                )
+            }
+            SettingsBody(
+                if (paired) {
+                    "A phone is paired with this TV. Unpairing stops " +
+                        "that phone controlling the TV until it pairs again " +
+                        "with a fresh code."
+                } else {
+                    "No phone is paired with this TV."
+                }
+            )
+            if (paired) {
+                Button(onClick = onUnpair) {
+                    Text("Unpair phone", fontSize = 18.sp)
+                }
+            }
+            SettingsBody(
+                "Honest limits: the remote works only while North " +
+                    "Streams is open on the TV. If the app is closed, " +
+                    "the phone says \"North Streams isn't open on the " +
+                    "TV\" and cannot wake it. The phone fetches the " +
+                    "channel list and guide from the same backend as " +
+                    "the TV; the remote link itself only carries " +
+                    "commands and the current channel."
+            )
+        }
+    }
+}
+
 /** About: branding credit, version, no fake links. */
 @Composable
 fun AboutScreen(

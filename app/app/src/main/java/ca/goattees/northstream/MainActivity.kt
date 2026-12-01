@@ -1,10 +1,14 @@
 package ca.goattees.northstream
 
+import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,6 +31,7 @@ import ca.goattees.northstream.data.Channel
 import ca.goattees.northstream.data.ChannelCache
 import ca.goattees.northstream.data.ChannelPrefs
 import ca.goattees.northstream.data.ClockFormat
+import ca.goattees.northstream.data.CompanionServer
 import ca.goattees.northstream.data.DiagnosticEntry
 import ca.goattees.northstream.data.GuideChannel
 import ca.goattees.northstream.data.GuideProgramme
@@ -56,6 +61,7 @@ import ca.goattees.northstream.playback.PlaybackEngine
 import ca.goattees.northstream.ui.AboutScreen
 import ca.goattees.northstream.ui.AppearanceScreen
 import ca.goattees.northstream.ui.BackupScreen
+import ca.goattees.northstream.ui.CompanionScreen
 import ca.goattees.northstream.ui.DiagnosticsScreen
 import ca.goattees.northstream.ui.GuideScreen
 import ca.goattees.northstream.ui.GuideSettingsScreen
@@ -85,7 +91,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.File
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -140,6 +153,12 @@ import java.util.Locale
  * leaves the foreground — both stated in the UI. This is a
  * hardware-tested milestone: it is NOT complete until the owner
  * proves it on the real Hisense 55E6SF.
+ *
+ * v0.6.1: Companion phone remote — a foreground-only TCP server on
+ * port 8091 (Settings → Companion: 6-digit pairing code, TV address,
+ * unpair) mapping phone commands onto the existing actions above;
+ * the remote works only while the app is open, and the phone says so
+ * when it is not.
  */
 class MainActivity : ComponentActivity() {
 
@@ -161,6 +180,7 @@ class MainActivity : ComponentActivity() {
         VOD, REMINDERS, RECORDINGS,
         SET_APPEARANCE, SET_PLAYBACK, SET_GUIDE, SET_PLAYLISTS, SET_SOURCES,
         SET_PARENTAL, SET_VPN, SET_STARTUP, SET_BACKUP, SET_UPDATES, SET_ABOUT,
+        SET_COMPANION,
         PIN_GATE
     }
 
@@ -174,6 +194,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var updateManager: UpdateManager
     private lateinit var archiveClient: ArchiveClient
     private lateinit var recordingManager: RecordingManager
+    private lateinit var companionServer: CompanionServer
 
     private var screen by mutableStateOf(Screen.GUIDE)
     private var channels by mutableStateOf<List<Channel>>(emptyList())
@@ -293,6 +314,14 @@ class MainActivity : ComponentActivity() {
     private var updateBusy by mutableStateOf(false)
     private var updateFile: File? = null
 
+    // Companion phone remote (v0.6.1): the server runs only while the
+    // app is open (started in onStart, stopped in onStop). The pairing
+    // code is shown in Settings → Companion; it is single-use and
+    // expires after 5 minutes.
+    private var companionCode by mutableStateOf<String?>(null)
+    private var companionCodeExpiresMs by mutableStateOf(0L)
+    private var companionTvIp by mutableStateOf<String?>(null)
+
     // SAF launchers for backup export / import.
     private val exportBackupLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -316,6 +345,74 @@ class MainActivity : ComponentActivity() {
         recordingManager = RecordingManager(
             applicationContext, cache, settingsStore
         )
+        // Companion phone remote (v0.6.1): the server is started in
+        // onStart and stopped in onStop — foreground-only, never a
+        // background service. Every command maps onto an existing
+        // internal action here (key injection, play/pause, playChannel,
+        // search); nothing about playback is re-implemented.
+        companionServer = CompanionServer(settingsStore, object : CompanionServer.Handler {
+            override suspend fun injectKey(keyCode: Int): CompanionServer.Outcome {
+                withContext(Dispatchers.Main) {
+                    val now = SystemClock.uptimeMillis()
+                    dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+                    dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+                }
+                return CompanionServer.Outcome.ok()
+            }
+
+            override suspend fun pressBack(): CompanionServer.Outcome =
+                withContext(Dispatchers.Main) { companionBack() }
+
+            override suspend fun goHome(): CompanionServer.Outcome =
+                withContext(Dispatchers.Main) { companionGoHome() }
+
+            override suspend fun togglePlayPause(): CompanionServer.Outcome =
+                withContext(Dispatchers.Main) {
+                    if (engine.currentStreamUrl == null) {
+                        CompanionServer.Outcome.fail("Nothing is playing.")
+                    } else {
+                        togglePlayPause()
+                        CompanionServer.Outcome.ok()
+                    }
+                }
+
+            override suspend fun stopPlayback(): CompanionServer.Outcome =
+                withContext(Dispatchers.Main) {
+                    if (engine.currentStreamUrl == null) {
+                        CompanionServer.Outcome.fail("Nothing is playing.")
+                    } else {
+                        exitPlayer()
+                        CompanionServer.Outcome.ok()
+                    }
+                }
+
+            override suspend fun volumeUp(): CompanionServer.Outcome {
+                adjustTvVolume(AudioManager.ADJUST_RAISE)
+                return CompanionServer.Outcome.ok()
+            }
+
+            override suspend fun volumeDown(): CompanionServer.Outcome {
+                adjustTvVolume(AudioManager.ADJUST_LOWER)
+                return CompanionServer.Outcome.ok()
+            }
+
+            override suspend fun toggleMute(): CompanionServer.Outcome {
+                adjustTvVolume(AudioManager.ADJUST_MUTE)
+                return CompanionServer.Outcome.ok()
+            }
+
+            override suspend fun playChannel(channelId: Int): CompanionServer.Outcome =
+                companionPlayChannel(channelId)
+
+            override suspend fun setSearchText(text: String): CompanionServer.Outcome =
+                withContext(Dispatchers.Main) { companionSetSearchText(text) }
+
+            override suspend fun currentChannel(): CompanionServer.Outcome =
+                withContext(Dispatchers.Main) { companionCurrentChannel() }
+
+            override suspend fun favourites(): CompanionServer.Outcome =
+                companionFavourites()
+        })
         recordingManager.onRecordingEvent = { recordingId, event ->
             lifecycleScope.launch(Dispatchers.Main) {
                 when (event) {
@@ -406,6 +503,8 @@ class MainActivity : ComponentActivity() {
                     .collectAsState(initial = 30)
                 val maxRecordingMinutes by settingsStore.maxRecordingMinutes
                     .collectAsState(initial = 120)
+                val companionToken by settingsStore.companionToken
+                    .collectAsState(initial = null)
                 val vpnDetail by vpnMonitor.detail.collectAsState()
 
                 val allChannels = channels + playlistChannels
@@ -589,17 +688,7 @@ class MainActivity : ComponentActivity() {
                         onSpeedSelected = { speed ->
                             lifecycleScope.launch { settingsStore.setPlaybackSpeed(speed) }
                         },
-                        onBack = {
-                            saveVodPosition()
-                            recordingManager.stopTimeshift()
-                            isTimeshifted = false
-                            playingTimeshiftLocal = false
-                            pauseWallMs = 0L
-                            engine.stop()
-                            clearPlaybackState()
-                            vodPlaying = null
-                            screen = playerReturnScreen
-                        },
+                        onBack = { exitPlayer() },
                         canRecord = currentPlayKind == "channel" ||
                             currentPlayKind == "test",
                         isRecording = activeManualRecording != null,
@@ -980,6 +1069,46 @@ class MainActivity : ComponentActivity() {
                         },
                         onBack = { screen = Screen.SETTINGS }
                     )
+                    Screen.SET_COMPANION -> {
+                        // Drop a code the server no longer honours
+                        // (used or expired) so the screen never shows a
+                        // dead code, and refresh the TV's address.
+                        androidx.compose.runtime.LaunchedEffect(Unit) {
+                            if (companionCode != null &&
+                                companionServer.currentCode() == null
+                            ) {
+                                companionCode = null
+                                companionCodeExpiresMs = 0L
+                            }
+                            companionTvIp = localWifiIpAddress()
+                        }
+                        CompanionScreen(
+                            tvIp = companionTvIp,
+                            serverRunning = companionServer.running,
+                            serverError = companionServer.startError,
+                            pairingCode = companionCode,
+                            codeValidUntilText =
+                                if (companionCode != null && companionCodeExpiresMs > 0) {
+                                    SimpleDateFormat(
+                                        "HH:mm", Locale.getDefault()
+                                    ).format(Date(companionCodeExpiresMs))
+                                } else {
+                                    null
+                                },
+                            paired = companionToken != null,
+                            onGenerateCode = {
+                                val (code, expiresMs) = companionServer.generateCode()
+                                companionCode = code
+                                companionCodeExpiresMs = expiresMs
+                            },
+                            onUnpair = {
+                                lifecycleScope.launch {
+                                    settingsStore.setCompanionToken(null)
+                                }
+                            },
+                            onBack = { screen = Screen.SETTINGS }
+                        )
+                    }
                     Screen.MANAGE -> ManageChannelsScreen(
                         channels = manageList,
                         prefs = prefs,
@@ -1043,6 +1172,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // Companion remote (v0.6.1): the server runs only while the app
+        // is open. Refresh the TV's address for the Companion screen.
+        companionServer.start()
+        companionTvIp = localWifiIpAddress()
         // Restore the player after the onStop release (only if playback was
         // in progress when the app left the foreground). The stream's
         // headers are restored with the URL — without them a header-gated
@@ -1085,6 +1218,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         savePlaybackState()
+        // Companion remote (v0.6.1): stop listening when the app leaves
+        // the foreground — a closed app means the phone cannot connect.
+        companionServer.stop()
         // Recording stops when the app leaves the foreground (v0.6.0):
         // the capture is finalized with what was recorded, and the row
         // says the app went to the background. The experimental
@@ -2336,6 +2472,7 @@ class MainActivity : ComponentActivity() {
         "backup" -> Screen.SET_BACKUP
         "updates" -> Screen.SET_UPDATES
         "about" -> Screen.SET_ABOUT
+        "companion" -> Screen.SET_COMPANION
         "diagnostics" -> Screen.DIAGNOSTICS
         else -> Screen.SETTINGS
     }
@@ -2555,6 +2692,158 @@ class MainActivity : ComponentActivity() {
         }
         screen = Screen.PLAYER
         startTimeshiftForCurrentChannel()
+    }
+
+    /** Leave the player: stop playback and return where it started.
+     * Shared by the player's own Back and the companion remote's
+     * stop / back / home commands — one path, not two. */
+    private fun exitPlayer() {
+        saveVodPosition()
+        recordingManager.stopTimeshift()
+        isTimeshifted = false
+        playingTimeshiftLocal = false
+        pauseWallMs = 0L
+        engine.stop()
+        clearPlaybackState()
+        vodPlaying = null
+        screen = playerReturnScreen
+    }
+
+    // ------------------------------------------- companion phone remote
+
+    /** The TV's Wi-Fi IPv4 address for the Companion screen (first
+     * non-loopback IPv4 interface), or null when it cannot be found. */
+    private fun localWifiIpAddress(): String? = try {
+        NetworkInterface.getNetworkInterfaces().toList()
+            .flatMap { it.inetAddresses.toList() }
+            .firstOrNull { !it.isLoopbackAddress && it is Inet4Address }
+            ?.hostAddress
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Device volume (Fire TV volume) for the remote's volume keys.
+     * Mute toggles via ADJUST_MUTE. */
+    private fun adjustTvVolume(direction: Int) {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        audio.adjustStreamVolume(
+            AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI
+        )
+    }
+
+    /** Remote "back": leave the player, step out of a settings page,
+     * or go home. Already on the home screen is an honest failure,
+     * not a silent no-op. */
+    private fun companionBack(): CompanionServer.Outcome {
+        return when (screen) {
+            Screen.PLAYER -> {
+                exitPlayer()
+                CompanionServer.Outcome.ok()
+            }
+            Screen.SET_APPEARANCE, Screen.SET_PLAYBACK, Screen.SET_GUIDE,
+            Screen.SET_PLAYLISTS, Screen.SET_SOURCES, Screen.SET_PARENTAL,
+            Screen.SET_VPN, Screen.SET_STARTUP, Screen.SET_BACKUP,
+            Screen.SET_UPDATES, Screen.SET_ABOUT, Screen.SET_COMPANION,
+            Screen.DIAGNOSTICS -> {
+                screen = Screen.SETTINGS
+                CompanionServer.Outcome.ok()
+            }
+            Screen.GUIDE ->
+                CompanionServer.Outcome.fail("Already on the home screen.")
+            else -> {
+                screen = Screen.GUIDE
+                CompanionServer.Outcome.ok()
+            }
+        }
+    }
+
+    /** Remote "home": stop playback if playing, then the guide. */
+    private fun companionGoHome(): CompanionServer.Outcome {
+        if (screen == Screen.PLAYER) exitPlayer() else screen = Screen.GUIDE
+        return CompanionServer.Outcome.ok()
+    }
+
+    /** Remote play_channel: the same channel lookup and parental-PIN
+     * gate as a tap on the TV — a locked channel fails honestly
+     * instead of opening the PIN screen the phone cannot answer. */
+    private suspend fun companionPlayChannel(channelId: Int): CompanionServer.Outcome {
+        val channel = (channels + playlistChannels)
+            .firstOrNull { it.id == channelId }
+            ?: return CompanionServer.Outcome.fail(
+                "No channel with id $channelId on this TV."
+            )
+        val pin = runCatching { settingsStore.parentalPinHash.first() }.getOrNull()
+        if (pin != null) {
+            val lockedCats = runCatching {
+                settingsStore.lockedCategories.first()
+            }.getOrDefault(emptySet())
+            val lockedIds = runCatching {
+                settingsStore.lockedChannelIds.first()
+            }.getOrDefault(emptySet())
+            val locked = channel.id in lockedIds ||
+                (channel.categories?.any { it.trim() in lockedCats } == true)
+            if (locked) {
+                return CompanionServer.Outcome.fail(
+                    "That channel is locked by the parental PIN."
+                )
+            }
+        }
+        withContext(Dispatchers.Main) { playChannel(channel) }
+        return CompanionServer.Outcome.ok()
+    }
+
+    /** Remote set_search_text: fills the TV's search field with the
+     * phone's typed text and opens the search screen. */
+    private suspend fun companionSetSearchText(text: String): CompanionServer.Outcome {
+        val clean = text.trim()
+        if (clean.isEmpty()) {
+            return CompanionServer.Outcome.fail("Empty search text.")
+        }
+        val disabled = runCatching {
+            settingsStore.disabledSourceIds.first()
+        }.getOrDefault(emptySet())
+        searchQuery = clean
+        searchResults = searchChannels(
+            clean, visibleChannels(channels + playlistChannels, disabled)
+        )
+        screen = Screen.SEARCH
+        return CompanionServer.Outcome.ok()
+    }
+
+    /** Remote current_channel query: what is playing right now. */
+    private fun companionCurrentChannel(): CompanionServer.Outcome {
+        val channel = currentPlayChannel
+        val data = buildMap<String, kotlinx.serialization.json.JsonElement> {
+            put("playing", JsonPrimitive(engine.isPlayingNow))
+            if (channel != null) put("channelId", JsonPrimitive(channel.id))
+            put(
+                "channelName",
+                JsonPrimitive(channel?.let { displayName(it) } ?: playerTitle)
+            )
+            put("kind", JsonPrimitive(currentPlayKind))
+        }
+        return CompanionServer.Outcome.ok(data)
+    }
+
+    /** Remote favourites query: the TV's favourite channels, with the
+     * local display names the TV itself shows. */
+    private suspend fun companionFavourites(): CompanionServer.Outcome {
+        val favIds = withContext(Dispatchers.IO) {
+            cache.getChannelPrefs().filter { it.value.favorite }.keys
+        }
+        val array = buildJsonArray {
+            (channels + playlistChannels)
+                .filter { it.id in favIds }
+                .forEach { channel ->
+                    add(
+                        kotlinx.serialization.json.buildJsonObject {
+                            put("id", channel.id)
+                            put("name", displayName(channel))
+                        }
+                    )
+                }
+        }
+        return CompanionServer.Outcome.ok(mapOf("favourites" to array))
     }
 
     /** Start the time-shift ring buffer for the channel now playing

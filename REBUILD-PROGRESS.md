@@ -318,3 +318,82 @@ No on-TV test was possible. Unproven on a real device: **the whole recording/DVR
 - **Both items shipped in full; the only cuts are the two honest deferrals** (background recording while closed, user-picked folder via SAF) — recorded as v0.7.0 candidates, not silently dropped.
 - **Recording is a shipped feature, not a completed milestone.** The code, the UI and this ledger all say it is NOT complete until the owner proves it on the Hisense 55E6SF (storage permissions, recording, scheduling, interruptions, storage management, playback). If the hardware test fails, the feature is cut with the reason recorded — per the plan's Phase 10 gate.
 - **Series grouping trusts only uploader-written title markers.** The Archive carries no series/season/episode metadata fields on classic-TV items (verified against live archive.org by the builder); the `series` metadata field is dominated by meeting recordings and is deliberately unused. Grouping is per search page (50 rows) with a partial-result warning — a series may legitimately span pages, and the UI says so.
+
+## Companion app — North Streams Remote 1.0.0 + TV v0.6.1 (2026-12-01)
+
+**Base:** v0.6.0, versionCode 12, HEAD `d660a15`. **Targets: TV v0.6.1 (versionCode 13) + Companion v1.0.0 (versionCode 1), one version, one delivery — nothing split, nothing deferred.**
+
+### What was built
+
+**Companion phone app — new Gradle module `:companion`** (`app/companion/`, included in `app/settings.gradle.kts`). Package `ca.goattees.northstream.companion`, label "North Streams Remote", version 1.0.0 / versionCode 1. Touch UI (phone), NOT leanback, NOT a TV app. minSdk 24, targetSdk 34. Plain Compose from foundation/ui primitives — there is NO Material3 in the offline closure, so every control (buttons, text fields, bottom nav) is built from foundation primitives in `ui/Theme.kt`, never faked as a Material component. GOAT colours (black, red, white), rounded look, "North Streams Remote" branding. Owner's images only — the launcher icon and the Pair-screen logo are byte-identical copies of `assets/branding/north-streams-icon.png` and `north-streams-logo.png` (md5-verified); NO AI-generated images; no TiviMate code/assets. Signed with the SAME release keystore as the TV module (signing properties resolved via `rootProject.file("../northstream-signing.properties")`, exactly like the TV module).
+
+Five tabs: **(a) Pair** — enter the TV's IP address + the 6-digit code the TV shows; **(b) Remote** — D-pad pad + OK, Back, Home, Play/Pause, Stop, Volume up/down/mute, with a live "now playing" line refreshed every 5 s; **(c) Channels** — channel list with search, favourites filter, tap to play on the TV; **(d) Guide** — the TV guide browsed on the phone (now − 1 h to now + 6 h), tap a channel to play it (reminder is out of scope and is not offered); **(e) Type** — phone keyboard sends typed text to the TV's search field.
+
+**Data:** the phone fetches the channel catalogue + guide + sources from the SAME backend API as the TV (`GET /api/v1/channels`, `/api/v1/guide`, `/api/v1/sources`) with the same public read-only API token — build-time property `-PnorthstreamApiToken=...`, NEVER hard-coded in source (grep clean). Guide requests are batched 250/batch, like the TV. The socket to the TV is used ONLY for commands and current-state queries (current channel, favourites list).
+
+**TV-side support — minimal, additive (v0.6.1).** One new file, `data/CompanionServer.kt`: a raw TCP `ServerSocket` on fixed port **8091**, newline-delimited JSON, NO new dependencies. It runs ONLY while North Streams is open (started in `MainActivity.onStart`, stopped in `onStop`). No background service, no foreground service. A bind failure is recorded and shown in Settings → Companion — it never crashes the app.
+
+### Protocol (port 8091, one JSON object per line, one response per request)
+
+```
+Pair (no token yet):
+  phone -> {"type":"pair","code":"123456"}
+  tv    -> {"type":"paired","ok":true,"token":"<hex>"}
+         | {"type":"error","ok":false,"error":"..."}
+
+Command (token required):
+  phone -> {"type":"command","token":"<hex>","command":"dpad_up"}
+  phone -> {"type":"command","token":"<hex>","command":"play_channel","channelId":123}
+  phone -> {"type":"command","token":"<hex>","command":"set_search_text","text":"cbc"}
+  tv    -> {"type":"result","ok":true[, ...data]}
+         | {"type":"error","ok":false,"error":"..."}
+```
+
+Commands: `dpad_up`, `dpad_down`, `dpad_left`, `dpad_right`, `ok`, `back`, `home`, `play_pause`, `stop`, `volume_up`, `volume_down`, `mute`, `play_channel`, `set_search_text`, `current_channel`, `favourites`, `unpair`. Queries return data in the result object: `current_channel` → `playing` / `channelId` / `channelName` / `kind`; `favourites` → `favourites: [{id, name}]`.
+
+**Pairing flow:** TV generates a 6-digit code (single-use, expires after 5 minutes) from the new Settings section **"Companion"** (16th section, after Recordings — it also appears in the guide's right side drawer, which iterates the same section list). The section shows the TV's Wi-Fi IP address, the server status (running on port 8091 / bind error), the code with its expiry time, paired status, and Unpair. A correct code issues a random 32-byte hex token, stored on the TV in SettingsStore (`companion_token` — never logged, deliberately NOT in the backup snapshot, like the parental PIN hash) and on the phone in its own DataStore. Every later message carries the token; a bad/missing token is refused with "Not paired — pair this phone from Settings → Companion on the TV." Unpair (TV section or the phone's `unpair` command) revokes the token.
+
+**Command mapping (all onto the TV app's EXISTING internal actions — playback/navigation were not re-implemented):** D-pad/OK inject real key events via `dispatchKeyEvent` (ACTION_DOWN + ACTION_UP) on the main thread, so the TV's own focus system moves. `back` = leave the player / step out of a settings page / go home — already on the home screen fails honestly ("Already on the home screen"), never silently. `home` = stop playback if playing, then the guide. `play_pause` = the existing `togglePlayPause()`; fails honestly ("Nothing is playing.") when nothing is loaded. `stop` = the player's own Back path, extracted into one shared `exitPlayer()` used by both. `volume_up/down/mute` = `AudioManager.adjustStreamVolume(STREAM_MUSIC, …)` — the TV's own volume. `play_channel` = the same lookup + parental-PIN gate as a tap on the TV — a locked channel fails honestly instead of opening a PIN screen the phone cannot answer. `set_search_text` fills the TV's search field and opens the search screen. A command the TV cannot honour fails with its reason string, never silently.
+
+**Honest limits, stated in the TV Settings section AND the phone app:** the remote works only while North Streams is open on the TV. If the app is closed, the port is closed and the phone says "North Streams isn't open on the TV" — it never pretends to connect.
+
+**Untouched as required:** playback, guide, menus, settings (except the one new section), recording, MultiView, reminders, VOD — all untouched except the additive server + the one Settings section. ChannelCache stays at v7 (no migration); the player Back path is one shared `exitPlayer()` with identical behaviour.
+
+### Work log (Companion)
+| Date (CST) | Who | What |
+|---|---|---|
+| 2026-12-01 ~08:30 | Builder | TV server + Companion module written (new module `:companion`, 12 new files; TV: 5 edited + 1 new). Branding copied byte-identical (md5-verified). |
+| 2026-12-01 ~08:36 | Builder | **FIRST BUILD FAILED** — one compile error only: `unresolved reference 'sp'` (missing `androidx.compose.ui.unit.sp` import in companion `ui/Screens.kt`). The TV module compiled clean in that same pass. Fixed with the one import; rebuilt. |
+| 2026-12-01 ~08:40 | Builder | **BUILD SUCCESSFUL** — `./gradlew :app:assembleRelease :companion:assembleRelease` (offline, no-daemon) in 2m 33s. Both APKs signed with the release key (signer cert SHA-256 matches `1e955a…61ea` on both; `apksigner verify` exit 0 on both — only the standard Gradle META-INF `.version` warnings on the TV APK). Only warnings are the pre-existing deprecated Media3 `SelectionOverride` APIs (v0.4.0 tech debt, untouched) plus the known Kotlin-daemon-connect failure that falls back to compiling without the daemon (VM quirk, same as past builds). |
+
+### Build evidence (v0.6.1 + Companion v1.0.0, for the release step)
+- TV APK (build output, gitignored): `~/workspace/northstream/app/app/build/outputs/apk/release/app-release.apk`
+- TV release copy (gitignored): `~/workspace/northstream/NorthStream-v0.6.1.apk` — 11,467,460 bytes, SHA-256 `8bf3031fe1bc009ad3b5b0b3345a9627b3f70a813a345176af0c2332a95c712f` (re-verified after copy; build output and release copy identical)
+- Companion APK (build output, gitignored): `~/workspace/northstream/app/companion/build/outputs/apk/release/companion-release.apk`
+- Companion release copy (gitignored): `~/workspace/northstream/NorthStream-Companion-v1.0.0.apk` — 7,099,898 bytes, SHA-256 `439c3d465f6a748122b1daeb2891d2342eb797081459806918b014629322b8c7` (re-verified after copy; build output and release copy identical)
+- Signer cert SHA-256 (both APKs): `1E:95:5A:14:88:A7:49:75:56:93:85:D8:1B:05:6F:9A:26:8B:B4:04:96:FF:61:3A:0F:15:4B:73:21:96:61:EA` — matches the release key
+- TV: versionCode 13, versionName 0.6.1, package `ca.goattees.northstream`, label "North Streams", leanback-launchable (aapt2)
+- Companion: versionCode 1, versionName 1.0.0, package `ca.goattees.northstream.companion`, label "North Streams Remote", minSdk 24, targetSdk 34, NO leanback feature (aapt2)
+- Must-not-regress confirmed in source: HLS mime-type fix present (PlaybackEngine.kt:816 `currentMimeType ?: APPLICATION_M3U8`), stream fallback present (:485 "trying stream N of M"), BufferProfiles exact per §8.1 (Balanced 30k/50k/2.5k/5k, Stability 60k/120k/5k/10k, Low Latency 10k/15k/1k/2k), keepScreenOn assignments only in PlaybackEngine, 5 s controls auto-hide, guide batching 250 (TV + phone), ChannelCache DATABASE_VERSION 7 unchanged
+- API token NOT hard-coded anywhere in source (grep clean on both modules); no keystore/signing files in the commit; no TiviMate code/assets; no AI images; no new service names (only the pre-existing "does not carry Netflix/Hulu/Prime Video" disclaimer in About)
+- `backend/public/version.json` in the repo now carries the real sha256 `8bf3031fe1bc009ad3b5b0b3345a9627b3f70a813a345176af0c2332a95c712f`, version 0.6.1, versionCode 13 — the hosted copy must be byte-identical to this file. The phone APK has NO version.json entry (the parent hosts it as a separate file).
+
+### Release checklist (coordinator, after build)
+- [x] Release build of BOTH modules from clean tree with `-PnorthstreamApiToken=...` (token in build brief), same release keystore (signer SHA-256 must match `1E:95:5A:14:88:A7:49:75:56:93:85:D8:1B:05:6F:9A:26:8B:B4:04:96:FF:61:3A:0F:15:4B:73:21:96:61:EA`) — **DONE 2026-12-01 ~08:40**
+- [x] APKs copied to `~/workspace/northstream/NorthStream-v0.6.1.apk` and `~/workspace/northstream/NorthStream-Companion-v1.0.0.apk`; SHA-256s recorded here (re-verified after copy); `backend/public/version.json` sha256 filled with the real TV SHA-256 — **DONE 2026-12-01 ~08:40**
+- [ ] TV APK + `version.json` hosted at `https://northstream.goat-tees.ca/` — upload route: BROWSER TASK via parent (no SSH config for srv49.swhc.ca; do NOT attempt blind SSH logins against the owner's hosting). Parent to upload NorthStream-v0.6.1.apk to /home/xdhb2564/northstream.goat-tees.ca/ and version.json to the same docroot.
+- [ ] Companion APK hosted as a separate file (same docroot, or the parent's chosen route) — it has NO version.json entry.
+- [ ] Hosted APK SHA-256s verified by own download (curl), both files
+- [ ] Everything committed to main; coordinator independent verification. APKs, keystore, signing properties confirmed gitignored and NOT committed.
+- [ ] Report to parent: versions + SHA-256s + what changed + what could not be verified. No install on the TV or the phone.
+
+### Not verified — only the owner on his phone + the Hisense 55E6SF can prove these
+No on-device test was possible. Unproven on real hardware: **the whole companion milestone** — pairing with a real 6-digit code (code shown on the TV, entered on the phone), the token surviving an app restart on both sides, D-pad/OK key injection actually moving focus in the TV UI (the injection path is the standard `dispatchKeyEvent` route, but only a real remote session proves the TV's Compose focus responds to it), play/pause/stop/volume doing what they should from the phone, play_channel starting the right channel (including the honest failure for a PIN-locked channel), set_search_text landing in the TV's search field, the current-channel line and favourites list matching the TV, the "isn't open on the TV" message when the app is closed, the 5-minute code expiry and single-use behaviour, unpair from both sides, and the phone app's catalogue/guide loading over the live backend. Also unproven: the companion app installing and running on the owner's phone at all (minSdk 24, portrait, touch UI — no phone was available here), and the TV's Wi-Fi IP address being the one the phone can reach (both must be on the same Wi-Fi network; the TV reports its first non-loopback IPv4 address).
+
+### Decisions recorded (Companion)
+- **One version, one delivery — nothing split.** The phone app + TV support shipped together as v0.6.1 / v1.0.0 in a single build pass, per the brief. The only build failure was a missing import, fixed in the same pass.
+- **No Material3 — built from foundation primitives.** The offline closure has no Material3 (and no Material2 components, only material-icons-core), so the phone UI is hand-built from `foundation`/`ui` primitives. This is a deliberate, recorded constraint of the offline build, not a design choice against Material.
+- **One short socket connection per request.** No persistent connection, no heartbeat, no reconnection logic — the phone connects, sends one line, reads one reply, closes. On a LAN this keeps the protocol and the failure modes small; a refused connection is the honest "isn't open" signal.
+- **Volume is the TV's own volume.** The remote's volume keys adjust `STREAM_MUSIC` on the TV via AudioManager (mute toggles via `ADJUST_MUTE`). It does not scale the player's internal volume — that would silently do nothing on a Fire TV whose volume is the TV's.
+- **The pairing token is deliberately excluded from backups**, like the parental PIN hash. A restored token would pair a phone the owner may have unpaired; pairing again with a fresh code is the safe path.
+- **The phone app has no version.json entry and no in-app update check.** The parent hosts it as a separate file; the TV's updater only knows about the TV APK.

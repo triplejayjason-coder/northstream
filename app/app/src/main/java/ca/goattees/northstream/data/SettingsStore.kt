@@ -92,6 +92,12 @@ class SettingsStore(private val context: Context) {
         private val KEY_TIMESHIFT_MINUTES = stringPreferencesKey("timeshift_minutes")
         private val KEY_RECORDING_RETENTION_DAYS = stringPreferencesKey("recording_retention_days")
         private val KEY_MAX_RECORDING_MINUTES = stringPreferencesKey("max_recording_minutes")
+        /** Companion phone-remote pairing token (v0.6.1): a random token
+         * issued when the phone pairs with the 6-digit code. Stored
+         * on-device only, never logged, never sent anywhere except as
+         * the phone's credential on the local socket, and deliberately
+         * NOT in the backup snapshot (like the parental PIN hash). */
+        private val KEY_COMPANION_TOKEN = stringPreferencesKey("companion_token")
 
         const val ACCENT_RED = "red"
         const val ACCENT_WHITE = "white"
@@ -258,6 +264,12 @@ class SettingsStore(private val context: Context) {
                 ?.takeIf { it == 60 || it == 120 || it == 240 } ?: 120
         }
 
+    /** The companion pairing token, or null when no phone is paired. */
+    val companionToken: Flow<String?> =
+        context.settingsDataStore.data.map { prefs ->
+            prefs[KEY_COMPANION_TOKEN]
+        }
+
     suspend fun setSourceEnabled(sourceId: Int, enabled: Boolean) {
         context.settingsDataStore.edit { prefs ->
             val current = prefs[KEY_DISABLED_SOURCES]
@@ -364,6 +376,19 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit {
             it[KEY_MAX_RECORDING_MINUTES] =
                 (if (minutes == 60 || minutes == 240) minutes else 120).toString()
+        }
+    }
+
+    /** Synchronous read for the companion server (token check per
+     * message). Never logged. */
+    suspend fun companionToken(): String? =
+        context.settingsDataStore.data.first()[KEY_COMPANION_TOKEN]
+
+    /** Store the token issued at pairing, or clear it on unpair. */
+    suspend fun setCompanionToken(token: String?) {
+        context.settingsDataStore.edit {
+            if (token == null) it.remove(KEY_COMPANION_TOKEN)
+            else it[KEY_COMPANION_TOKEN] = token
         }
     }
 

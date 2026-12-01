@@ -49,6 +49,7 @@ val SETTINGS_SECTIONS = listOf(
     SettingsSection("guide", "TV Guide", "Guide options and refresh, catch-up note"),
     SettingsSection("reminders", "Reminders", "Programme reminders — alerts while the app is running"),
     SettingsSection("recordings", "Recordings", "Recorded programmes, scheduled and series recordings, storage and time-shift"),
+    SettingsSection("companion", "Companion", "Phone remote — pair your phone to control North Streams"),
     SettingsSection("playlists", "Playlists", "Your own playlists and subscriptions, on this device only"),
     SettingsSection("channels", "Channel management", "Favorites, hiding, renaming, order and locks"),
     SettingsSection("sources", "Sources", "Which services' channels are shown"),

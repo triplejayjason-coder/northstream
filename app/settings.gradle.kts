@@ -22,3 +22,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "NorthStream"
 include(":app")
+include(":companion")
