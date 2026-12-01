@@ -113,19 +113,24 @@ fun AppearanceScreen(
 private val SPEED_OPTIONS = listOf("0.5×", "0.75×", "1× (normal)", "1.25×", "1.5×", "2×")
 private val SPEED_VALUES = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
-/** Playback settings: aspect ratio, playback speed, buffer profile and
- * decoder fallback. Audio/subtitle track selection lives in the player
- * menu, because it depends on what the stream being played provides. */
+/** Playback settings: aspect ratio, playback speed, buffer profile,
+ * decoder fallback and the experimental MultiView probe. Audio/subtitle
+ * track selection lives in the player menu, because it depends on what
+ * the stream being played provides. */
 @Composable
 fun PlaybackSettingsScreen(
     aspectMode: AspectMode,
     playbackSpeed: Float,
     bufferProfile: BufferProfile,
     decoderFallback: Boolean,
+    multiViewEnabled: Boolean,
+    multiViewLayout: Int,
     onSelectAspectMode: (AspectMode) -> Unit,
     onSelectSpeed: (Float) -> Unit,
     onSelectBufferProfile: (BufferProfile) -> Unit,
     onToggleDecoderFallback: (Boolean) -> Unit,
+    onToggleMultiView: (Boolean) -> Unit,
+    onSelectMultiViewLayout: (Int) -> Unit,
     onBack: () -> Unit
 ) {
     val firstFocus = remember { FocusRequester() }
@@ -199,6 +204,40 @@ fun PlaybackSettingsScreen(
                     "while a channel is playing — they depend on what that " +
                     "stream provides."
             )
+            Text(
+                text = "MultiView (experimental)",
+                style = MaterialTheme.typography.titleMedium,
+                fontSize = 22.sp,
+                color = Goat.Text
+            )
+            SettingsBody(
+                "Watch two or four streams at once, each with its own " +
+                    "player. Only the pane with audio focus has sound. " +
+                    "This is an experimental probe — the single-stream " +
+                    "player is untouched, and the probe engines are " +
+                    "stopped when the app leaves the foreground."
+            )
+            ToggleRow(
+                label = "MultiView",
+                enabled = multiViewEnabled,
+                onToggle = { onToggleMultiView(!multiViewEnabled) }
+            )
+            if (multiViewEnabled) {
+                OptionRow(
+                    label = "MultiView layout",
+                    options = listOf("2 panes (side by side)", "4 panes (2×2 grid)"),
+                    selectedIndex = if (multiViewLayout == 4) 1 else 0,
+                    onSelect = { index ->
+                        onSelectMultiViewLayout(if (index == 1) 4 else 2)
+                    }
+                )
+                SettingsBody(
+                    "Four panes is unproven on the Fire TV hardware — the " +
+                        "plan calls four streams a stretch. If playback " +
+                        "stutters with four panes, switch back to two or " +
+                        "turn MultiView off."
+                )
+            }
         }
     }
 }
@@ -245,6 +284,15 @@ fun GuideSettingsScreen(
                     "channels the backend has programme data for. A channel " +
                     "with no guide data still plays; its row simply shows " +
                     "\"No guide data\"."
+            )
+            SettingsBody(
+                "Catch-up shows only for providers that keep past " +
+                    "programmes: your own Xtream, Stalker and M3U playlists " +
+                    "where the provider reports an archive. The shared " +
+                    "catalogue has no catch-up data, so no catch-up option " +
+                    "appears for it. Long-press OK on a programme in the " +
+                    "guide to watch it from the start where catch-up is " +
+                    "available, or to set a reminder for a future programme."
             )
         }
     }

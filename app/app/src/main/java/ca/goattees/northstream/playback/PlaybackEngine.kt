@@ -133,6 +133,13 @@ class PlaybackEngine(
     // one-item list and behave exactly as before.
     private var streamCandidates: List<StreamInfo> = emptyList()
     private var candidateIndex = 0
+    // Mime type for the current session (v0.5.0): null means the
+    // long-standing HLS default (v0.2.1 fix — extensionless HLS links
+    // are stated as APPLICATION_M3U8). VOD MP4 and MPEG-TS catch-up
+    // pass their own type via playUrl; a rebuild (buffer profile /
+    // decoder fallback / restore after stop) reuses the session type,
+    // so a playing MP4 is never rebuilt as HLS.
+    private var currentMimeType: String? = null
     private var currentProfile: BufferProfile = initialProfile
     private var resolvedProfile: BufferProfile =
         BufferProfile.resolveRequested(initialProfile, context)
@@ -327,10 +334,26 @@ class PlaybackEngine(
         playCandidates(streams.filter { it.url.isNotEmpty() }, label)
     }
 
-    private fun playCandidates(candidates: List<StreamInfo>, label: String?) {
+    /**
+     * Start playing one URL with an explicit mime type (v0.5.0): VOD
+     * MP4 (MimeTypes.VIDEO_MP4), MPEG-TS catch-up (VIDEO_MP2T), or null
+     * for the HLS default. The HLS default path is unchanged — this is
+     * a separate entry point, not a change to play()/playChannel().
+     */
+    fun playUrl(url: String, mimeType: String? = null, label: String? = null) {
+        if (url.isBlank()) return
+        playCandidates(listOf(StreamInfo(url = url)), label, mimeType)
+    }
+
+    private fun playCandidates(
+        candidates: List<StreamInfo>,
+        label: String?,
+        mimeType: String? = null
+    ) {
         if (candidates.isEmpty()) return
         streamCandidates = candidates
         candidateIndex = 0
+        currentMimeType = mimeType
         label?.takeIf { it.isNotEmpty() }?.let { currentLabel = it }
         recreationsThisSession = 0
         recoveryStepIndex = 0
@@ -564,6 +587,7 @@ class PlaybackEngine(
         surfaceView?.keepScreenOn = false
         streamCandidates = emptyList()
         candidateIndex = 0
+        currentMimeType = null
         currentLabel = null
         updateState { it.copy(isPlaying = false) }
     }
@@ -708,10 +732,12 @@ class PlaybackEngine(
         // (jmp2.uk/stvp-<id>) and Plex's links (epg.provider.plex.tv/...) have
         // no extension, so the player fell back to treating the playlist text
         // as plain media and failed with UnrecognizedInputFormatException.
-        // Stating the type explicitly fixes all of them.
+        // Stating the type explicitly fixes all of them. A session mime
+        // type (VOD MP4, MPEG-TS catch-up) overrides the HLS default.
+        val mimeType = currentMimeType ?: MimeTypes.APPLICATION_M3U8
         val mediaItem = MediaItem.Builder()
             .setUri(url)
-            .setMimeType(MimeTypes.APPLICATION_M3U8)
+            .setMimeType(mimeType)
             .build()
         return factory.createMediaSource(mediaItem)
     }

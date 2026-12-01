@@ -133,16 +133,18 @@ data class GuideData(
  * A user-added playlist (v0.4.0, TiviMate model). Entered ON THE DEVICE,
  * stored in the on-device SQLite database only, NEVER sent to the shared
  * backend catalogue. The Xtream password is stored on-device only, never
- * logged, and never included in a backup export.
+ * logged, and never included in a backup export. Same rule for Stalker
+ * portal passwords (v0.5.0).
  */
 @Serializable
 data class UserPlaylist(
     val id: Int = 0,
     val name: String = "",
-    /** "m3u" or "xtream". */
+    /** "m3u", "xtream" or "stalker" (v0.5.0). */
     val kind: String = "m3u",
-    /** M3U playlist URL, or the Xtream server base URL. */
+    /** M3U playlist URL, the Xtream server base URL, or the Stalker portal URL. */
     val url: String = "",
+    /** Xtream username, or the Stalker MAC address / username. */
     val username: String? = null,
     val channelCount: Int = 0,
     val lastRefreshMs: Long = 0,
@@ -151,7 +153,13 @@ data class UserPlaylist(
     val sortOrder: Int = 0
 )
 
-/** One channel parsed from a user playlist (M3U or Xtream). */
+/**
+ * One channel parsed from a user playlist (M3U, Xtream or Stalker).
+ *
+ * Catch-up (v0.5.0) is a PROVIDER capability, never invented: the fields
+ * below carry only what the provider itself declared. A channel with no
+ * catch-up data here simply has no catch-up in the app.
+ */
 @Serializable
 data class PlaylistChannel(
     val name: String = "",
@@ -160,8 +168,69 @@ data class PlaylistChannel(
     val group: String? = null,
     val tvgId: String? = null,
     val referrer: String? = null,
-    val userAgent: String? = null
+    val userAgent: String? = null,
+    /** M3U catch-up mode: "shift", "flussonic", "default", "append" or "xc" (null = none declared). */
+    val catchupType: String? = null,
+    /** M3U catch-up-source template (modes "default" / "append"). */
+    val catchupSource: String? = null,
+    /** M3U catchup-days: how many past days of archive the provider keeps. */
+    val catchupDays: Int? = null,
+    /** Xtream / Stalker tv_archive flag: the provider keeps past programmes. */
+    val tvArchive: Boolean = false,
+    /** Xtream / Stalker tv_archive_duration: archive depth in days. */
+    val tvArchiveDurationDays: Int? = null,
+    /** Xtream stream_id (needed to build the /timeshift/ URL). */
+    val streamId: String? = null,
+    /** Stalker raw portal cmd (resolved to a temporary link at play time — never persisted as a URL). */
+    val stalkerCmd: String? = null
 )
+
+/**
+ * A show reminder (v0.5.0): set from a guide programme, stored on-device
+ * only. `fired` means the start time arrived (alert shown while the app
+ * was running, or the alarm fired while it was closed); `acknowledged`
+ * means the user has seen it. A reminder whose start passed while the
+ * app was closed is shown as missed the next time the app opens.
+ */
+data class Reminder(
+    val id: Int = 0,
+    val channelId: Int = 0,
+    val channelName: String = "",
+    val programmeTitle: String = "",
+    val startMs: Long = 0,
+    val stopMs: Long = 0,
+    val createdMs: Long = 0,
+    val fired: Boolean = false,
+    val acknowledged: Boolean = false
+)
+
+/**
+ * One Internet Archive movie (v0.5.0, VOD — app-side only, plan §12).
+ * Only the public-domain feature films collection is searched; nothing
+ * is invented — an empty result is shown as empty.
+ */
+@Serializable
+data class ArchiveMovie(
+    val identifier: String = "",
+    val title: String = "",
+    val description: String? = null,
+    val creator: String? = null,
+    val year: String? = null
+)
+
+/** A playable file inside one Archive item (metadata API). */
+data class ArchiveMovieFile(
+    val name: String = "",
+    val format: String? = null,
+    val sizeBytes: Long = 0
+) {
+    /** Direct download URL (plan §12 form). */
+    fun directUrl(identifier: String): String {
+        val encoded = java.net.URLEncoder.encode(name, Charsets.UTF_8.name())
+            .replace("+", "%20")
+        return "https://archive.org/download/$identifier/$encoded"
+    }
+}
 
 /**
  * The app's own update descriptor, read from

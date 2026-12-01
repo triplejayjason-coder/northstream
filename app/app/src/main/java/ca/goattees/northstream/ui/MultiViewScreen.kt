@@ -12,9 +12,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +30,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import ca.goattees.northstream.data.Channel
 import ca.goattees.northstream.data.ChannelCache
+import ca.goattees.northstream.data.StreamInfo
 import ca.goattees.northstream.playback.BufferProfile
 import ca.goattees.northstream.playback.PlaybackEngine
 
@@ -44,72 +45,93 @@ object MultiViewSession {
 }
 
 /**
- * 2-stream MultiView PROBE (plan Phase 6, experimental, default Off).
- * A separate screen with two independent players side by side. Only
- * the pane with audio focus has sound; the other is muted. Each pane
- * steps through the channel list with Previous / Next.
+ * MultiView (plan Phase 6, experimental, default Off) — 2 or 4 streams
+ * at once, each with its own independent player. Only the pane with
+ * audio focus has sound; the others are muted. Each pane steps through
+ * the channel list with Previous / Next. D-pad moves focus between the
+ * panes' buttons.
  *
- * This is a feasibility probe, not a finished feature: it is labelled
- * experimental, it is off unless the user turns it on in Settings →
- * Playback, and it ships only because the two engines are independent
- * of the main playback path. If two streams do not sustain on the
- * reference device, this screen is cut, not shipped broken.
+ * 2 panes (side by side) is the layout the probe shipped with in
+ * v0.4.0. 4 panes (2×2 grid) is new in v0.5.0 and is UNPROVEN on the
+ * real Fire TV hardware — the plan calls four streams "a stretch", and
+ * only the owner on the Hisense 55E6SF can prove whether four decoders
+ * sustain. The setting says so, and if four stutters, two panes (or
+ * off) is the honest fallback.
  */
 @Composable
 fun MultiViewScreen(
     channels: List<Channel>,
+    paneCount: Int,
     displayName: (Channel) -> String,
     cache: ChannelCache,
+    /** Stalker channels resolve their temporary link before playing. */
+    resolveStreams: ((Channel, (List<StreamInfo>) -> Unit) -> Unit)? = null,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val engineA = remember {
-        PlaybackEngine(context, cache, BufferProfile.DEFAULT)
+    val panes = paneCount.coerceIn(2, 4).let { if (it == 4) 4 else 2 }
+    val engines = remember(panes) {
+        List(panes) { PlaybackEngine(context, cache, BufferProfile.DEFAULT) }
     }
-    val engineB = remember {
-        PlaybackEngine(context, cache, BufferProfile.DEFAULT)
-    }
-    DisposableEffect(Unit) {
-        MultiViewSession.engines = listOf(engineA, engineB)
+    DisposableEffect(engines) {
+        MultiViewSession.engines = engines
         onDispose {
-            engineA.release()
-            engineB.release()
+            engines.forEach { it.release() }
             MultiViewSession.engines = emptyList()
         }
     }
 
-    var indexA by remember { mutableStateOf(0) }
-    var indexB by remember { mutableStateOf(1.coerceAtMost(channels.lastIndex.coerceAtLeast(0))) }
-    var audioPane by remember { mutableStateOf(0) } // 0 = left, 1 = right
+    // Per-pane state: channel index, audio focus, start-once flag, error.
+    var indices by remember(panes) {
+        mutableStateOf(List(panes) { it.coerceAtMost(channels.lastIndex.coerceAtLeast(0)) })
+    }
+    var audioPane by remember { mutableStateOf(0) }
     var started by remember { mutableStateOf(false) }
+    var resolveErrors by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
 
-    fun playPane(engine: PlaybackEngine, channel: Channel) {
+    fun playPane(pane: Int, channel: Channel) {
+        resolveErrors = resolveErrors - pane
         val streams = channel.streams.filter { it.url.isNotEmpty() }
-        if (streams.isNotEmpty()) {
-            engine.playChannel(streams, label = displayName(channel))
+        if (streams.isEmpty()) return
+        val first = streams.first()
+        if (first.url.startsWith("stalker:") && resolveStreams != null) {
+            resolveStreams(channel) { resolved ->
+                if (resolved.isEmpty()) {
+                    resolveErrors = resolveErrors + (pane to "Portal did not return a playable link")
+                } else {
+                    engines[pane].playChannel(resolved, label = displayName(channel))
+                }
+            }
+        } else {
+            engines[pane].playChannel(streams, label = displayName(channel))
         }
     }
 
-    // Start both panes once, when the channel list first arrives. A
+    // Start every pane once, when the channel list first arrives. A
     // later catalogue refresh must NOT restart playback.
-    androidx.compose.runtime.LaunchedEffect(channels) {
+    LaunchedEffect(channels) {
         if (!started && channels.isNotEmpty()) {
             started = true
-            playPane(engineA, channels[indexA.coerceIn(0, channels.lastIndex)])
-            if (channels.size > 1) {
-                playPane(engineB, channels[indexB.coerceIn(0, channels.lastIndex)])
+            indices.forEachIndexed { pane, index ->
+                channels.getOrNull(index.coerceIn(0, channels.lastIndex))
+                    ?.let { playPane(pane, it) }
             }
         }
     }
-    androidx.compose.runtime.LaunchedEffect(audioPane) {
-        engineA.setVolume(if (audioPane == 0) 1f else 0f)
-        engineB.setVolume(if (audioPane == 1) 1f else 0f)
+    LaunchedEffect(audioPane, engines) {
+        engines.forEachIndexed { pane, engine ->
+            engine.setVolume(if (pane == audioPane) 1f else 0f)
+        }
     }
 
     BackHandler(onBack = onBack)
 
-    val channelA = channels.getOrNull(indexA)
-    val channelB = channels.getOrNull(indexB)
+    fun stepPane(pane: Int, delta: Int) {
+        if (channels.isEmpty()) return
+        val next = (indices[pane] + delta + channels.size) % channels.size
+        indices = indices.toMutableList().also { it[pane] = next }
+        channels.getOrNull(next)?.let { playPane(pane, it) }
+    }
 
     Box(
         modifier = Modifier
@@ -131,60 +153,73 @@ fun MultiViewScreen(
                 Button(onClick = onBack) { Text("Back", fontSize = 18.sp) }
             }
             Text(
-                text = "Two streams at once. Only the pane with audio focus has " +
-                    "sound. This is an experimental probe — if playback stutters " +
-                    "or the TV struggles, turn MultiView off in Settings → Playback.",
+                text = if (panes == 4) {
+                    "$panes streams at once (2×2). Only the pane with audio focus has " +
+                        "sound. Four panes is unproven on the Fire TV hardware — " +
+                        "if playback stutters or the TV struggles, switch back to " +
+                        "2 panes or turn MultiView off in Settings → Playback."
+                } else {
+                    "Two streams at once. Only the pane with audio focus has " +
+                        "sound. This is an experimental probe — if playback stutters " +
+                        "or the TV struggles, turn MultiView off in Settings → Playback."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 fontSize = 18.sp,
                 color = Goat.TextMuted
             )
             Spacer(modifier = Modifier.height(16.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                MultiViewPane(
-                    modifier = Modifier.weight(1f),
-                    engine = engineA,
-                    channel = channelA,
-                    displayName = displayName,
-                    hasAudio = audioPane == 0,
-                    onAudioFocus = { audioPane = 0 },
-                    onPrev = {
-                        if (channels.isNotEmpty()) {
-                            indexA = (indexA - 1 + channels.size) % channels.size
-                            channels.getOrNull(indexA)?.let { playPane(engineA, it) }
-                        }
-                    },
-                    onNext = {
-                        if (channels.isNotEmpty()) {
-                            indexA = (indexA + 1) % channels.size
-                            channels.getOrNull(indexA)?.let { playPane(engineA, it) }
+            if (panes == 2) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    for (pane in 0 until 2) {
+                        MultiViewPane(
+                            modifier = Modifier.weight(1f),
+                            engine = engines[pane],
+                            channel = channels.getOrNull(indices[pane]),
+                            displayName = displayName,
+                            hasAudio = audioPane == pane,
+                            error = resolveErrors[pane],
+                            onAudioFocus = { audioPane = pane },
+                            onPrev = { stepPane(pane, -1) },
+                            onNext = { stepPane(pane, 1) }
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    for (row in 0 until 2) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            for (col in 0 until 2) {
+                                val pane = row * 2 + col
+                                MultiViewPane(
+                                    modifier = Modifier.weight(1f),
+                                    engine = engines[pane],
+                                    channel = channels.getOrNull(indices[pane]),
+                                    displayName = displayName,
+                                    hasAudio = audioPane == pane,
+                                    error = resolveErrors[pane],
+                                    onAudioFocus = { audioPane = pane },
+                                    onPrev = { stepPane(pane, -1) },
+                                    onNext = { stepPane(pane, 1) }
+                                )
+                            }
                         }
                     }
-                )
-                MultiViewPane(
-                    modifier = Modifier.weight(1f),
-                    engine = engineB,
-                    channel = channelB,
-                    displayName = displayName,
-                    hasAudio = audioPane == 1,
-                    onAudioFocus = { audioPane = 1 },
-                    onPrev = {
-                        if (channels.isNotEmpty()) {
-                            indexB = (indexB - 1 + channels.size) % channels.size
-                            channels.getOrNull(indexB)?.let { playPane(engineB, it) }
-                        }
-                    },
-                    onNext = {
-                        if (channels.isNotEmpty()) {
-                            indexB = (indexB + 1) % channels.size
-                            channels.getOrNull(indexB)?.let { playPane(engineB, it) }
-                        }
-                    }
-                )
+                }
             }
         }
     }
@@ -197,6 +232,7 @@ private fun MultiViewPane(
     channel: Channel?,
     displayName: (Channel) -> String,
     hasAudio: Boolean,
+    error: String?,
     onAudioFocus: () -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit
@@ -223,6 +259,14 @@ private fun MultiViewPane(
             fontSize = 22.sp,
             color = Goat.Text
         )
+        if (error != null) {
+            Text(
+                text = error,
+                style = MaterialTheme.typography.bodyMedium,
+                fontSize = 18.sp,
+                color = Goat.Warning
+            )
+        }
         Spacer(modifier = Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(onClick = onPrev) { Text("◀ Prev", fontSize = 18.sp) }

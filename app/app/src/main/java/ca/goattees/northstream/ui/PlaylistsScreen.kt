@@ -41,6 +41,9 @@ import java.util.Locale
  *
  * - M3U playlist URL: fetched and parsed on-device.
  * - Xtream Codes login: server URL + username + password.
+ * - Stalker Portal (v0.5.0): portal URL + MAC address (username) +
+ *   optional password. Handshake → token → channel list; the channel
+ *   `cmd` is resolved to a temporary link at play time, never stored.
  *
  * Playlist channels appear on Home alongside the catalogue, marked
  * "Playlist · <name>". The playlist data STAYS ON THE DEVICE (local
@@ -61,6 +64,7 @@ fun PlaylistsScreen(
     busy: Boolean,
     onAddM3u: (name: String, url: String) -> Unit,
     onAddXtream: (name: String, server: String, username: String, password: String) -> Unit,
+    onAddStalker: (name: String, portal: String, mac: String, password: String) -> Unit,
     onRefresh: (UserPlaylist) -> Unit,
     onRemove: (UserPlaylist) -> Unit,
     onRename: (UserPlaylist, String) -> Unit,
@@ -69,7 +73,7 @@ fun PlaylistsScreen(
     onBack: () -> Unit
 ) {
     val timeFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
-    var mode by remember { mutableStateOf<String?>(null) } // "m3u" | "xtream" | null
+    var mode by remember { mutableStateOf<String?>(null) } // "m3u" | "xtream" | "stalker" | null
     var name by remember { mutableStateOf("") }
     var m3uUrl by remember { mutableStateOf("") }
     var server by remember { mutableStateOf("") }
@@ -159,7 +163,13 @@ fun PlaylistsScreen(
                                 color = Goat.Text
                             )
                             val detail = buildList {
-                                add(if (playlist.kind == "xtream") "Xtream Codes login" else "M3U playlist")
+                                add(
+                                    when (playlist.kind) {
+                                        "xtream" -> "Xtream Codes login"
+                                        "stalker" -> "Stalker Portal"
+                                        else -> "M3U playlist"
+                                    }
+                                )
                                 add("${playlist.channelCount} channel(s)")
                                 if (playlist.lastRefreshMs > 0) {
                                     add("refreshed ${timeFormat.format(Date(playlist.lastRefreshMs))}")
@@ -251,6 +261,9 @@ fun PlaylistsScreen(
                     Button(onClick = { mode = "xtream" }) {
                         Text("Add Xtream Codes login", fontSize = 18.sp)
                     }
+                    Button(onClick = { mode = "stalker" }) {
+                        Text("Add Stalker Portal", fontSize = 18.sp)
+                    }
                 }
             }
 
@@ -328,6 +341,60 @@ fun PlaylistsScreen(
                                     server.isNotBlank() && username.isNotBlank() &&
                                     password.isNotEmpty()
                             ) { Text("Add login", fontSize = 18.sp) }
+                            Button(onClick = { mode = null }) {
+                                Text("Cancel", fontSize = 18.sp)
+                            }
+                        }
+                    }
+                }
+            }
+            if (mode == "stalker") {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        SettingsBody(
+                            "Your Stalker Portal login is stored on this TV only " +
+                                "and is used only to fetch your own channels from " +
+                                "your own portal. The MAC address is how the " +
+                                "portal knows your device — it is your username " +
+                                "here. The password is only needed if your portal " +
+                                "also asks for one. Nothing is ever logged and " +
+                                "nothing leaves the device except to your portal."
+                        )
+                        SettingsTextField(
+                            label = "Name",
+                            value = name,
+                            onValueChange = { name = it },
+                            placeholder = "e.g. My subscription"
+                        )
+                        SettingsTextField(
+                            label = "Portal URL",
+                            value = server,
+                            onValueChange = { server = it },
+                            placeholder = "https://example.com:8080/c/"
+                        )
+                        SettingsTextField(
+                            label = "MAC address",
+                            value = username,
+                            onValueChange = { username = it },
+                            placeholder = "00:1A:79:XX:XX:XX"
+                        )
+                        SettingsTextField(
+                            label = "Password (only if your portal asks for one)",
+                            value = password,
+                            onValueChange = { password = it },
+                            isPassword = true
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Button(
+                                onClick = {
+                                    onAddStalker(
+                                        name.trim(), server.trim(),
+                                        username.trim(), password
+                                    )
+                                },
+                                enabled = !busy && name.isNotBlank() &&
+                                    server.isNotBlank() && username.isNotBlank()
+                            ) { Text("Add portal", fontSize = 18.sp) }
                             Button(onClick = { mode = null }) {
                                 Text("Cancel", fontSize = 18.sp)
                             }

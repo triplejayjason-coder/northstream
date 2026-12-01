@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -81,7 +82,10 @@ import java.util.Locale
  * OK on a programme plays that channel. Long-press OK on a channel
  * tile or a programme opens the channel options dialog (add/remove
  * favourite, move up/down within the favourites order, rename) — the
- * same controls Manage channels has, in context. The title row holds
+ * same controls Manage channels has, in context. Long-pressing a
+ * PROGRAMME also offers its programme actions (v0.5.0): set a reminder
+ * for a future programme, and "Watch from start" where the provider
+ * reports catch-up for that channel. The title row holds
  * a red "Add playlist" button (Up from the Favourites toggle) that
  * opens the Playlists screen; the removed top menu bar does not return.
  * The grid rows are ~10%
@@ -114,7 +118,14 @@ fun GuideScreen(
     onToggleFavorite: (Channel) -> Unit,
     onMoveFavoriteUp: (Channel) -> Unit,
     onMoveFavoriteDown: (Channel) -> Unit,
-    onRenameChannel: (Channel, String?) -> Unit
+    onRenameChannel: (Channel, String?) -> Unit,
+    /** v0.5.0: programme actions from the long-press options dialog. */
+    onSetReminder: (Channel, GuideProgramme) -> Unit = { _, _ -> },
+    onWatchFromStart: (Channel, GuideProgramme) -> Unit = { _, _ -> },
+    /** True when this channel+programme has provider catch-up data. */
+    catchupAvailable: (Channel, GuideProgramme) -> Boolean = { _, _ -> false },
+    /** True when a reminder is already set for this programme. */
+    hasReminder: (Channel, GuideProgramme) -> Boolean = { _, _ -> false }
 ) {
     val timeFormat = remember(clockFormat) {
         SimpleDateFormat(
@@ -169,8 +180,12 @@ fun GuideScreen(
     var focusReady by remember { mutableStateOf(false) }
     // Channel options dialog (long-press OK): null when closed.
     var optionsChannel by remember { mutableStateOf<Channel?>(null) }
+    // The programme the dialog was opened from (null when opened from
+    // a channel tile — then there are no programme actions).
+    var optionsProgramme by remember { mutableStateOf<GuideProgramme?>(null) }
 
     val listState = rememberLazyListState()
+    val drawerListState = rememberLazyListState()
     val timeScroll = rememberScrollState()
     val favFocus = remember { FocusRequester() }
     val addPlaylistFocus = remember { FocusRequester() }
@@ -227,6 +242,8 @@ fun GuideScreen(
                 leftFocusers[leftMenuIdx].requestFocus()
             }
             FocusZone.RIGHT_MENU -> {
+                // Item 0 is the title, so a section sits at index+1.
+                drawerListState.scrollToItem((rightMenuIdx + 1).coerceAtLeast(0))
                 delay(50)
                 rightFocusers[rightMenuIdx].requestFocus()
             }
@@ -327,7 +344,10 @@ fun GuideScreen(
 
     BackHandler(onBack = {
         when {
-            optionsChannel != null -> optionsChannel = null
+            optionsChannel != null -> {
+                optionsChannel = null
+                optionsProgramme = null
+            }
             focusZone == FocusZone.LEFT_MENU || focusZone == FocusZone.RIGHT_MENU -> {
                 closeDrawer()
             }
@@ -575,7 +595,7 @@ fun GuideScreen(
                                     .weight(CHANNEL_COLUMN_WEIGHT)
                                     .fillMaxHeight()
                                     .focusRequester(channelFocuser(chIdx))
-                                    .onLongPressEnter { optionsChannel = channel }
+                                    .onLongPressEnter { optionsChannel = channel; optionsProgramme = null }
                                     .onFocusChanged { state ->
                                         if (state.isFocused && focusedChannel != chIdx) {
                                             focusedChannel = chIdx
@@ -696,7 +716,7 @@ fun GuideScreen(
                                                 .fillMaxHeight()
                                                 .padding(2.dp)
                                                 .focusRequester(progFocuser(chIdx, progIdx))
-                                                .onLongPressEnter { optionsChannel = channel }
+                                                .onLongPressEnter { optionsChannel = channel; optionsProgramme = prog }
                                                 .onFocusChanged { state ->
                                                     if (state.isFocused &&
                                                         (focusedChannel != chIdx || focusedProgIdx != progIdx)
@@ -767,6 +787,33 @@ fun GuideScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                    // Programme actions hint (v0.5.0): what long-press OK
+                    // on this programme can do. Catch-up is offered only
+                    // where the provider reports it; a reminder only for
+                    // a programme that has not started yet.
+                    val prog = focusedProgramme
+                    if (prog != null && focusedChannelObj != null) {
+                        val nowSec = nowMs / 1_000
+                        val hint = when {
+                            hasReminder(focusedChannelObj, prog) ->
+                                "Reminder set for this programme."
+                            prog.start <= nowSec &&
+                                catchupAvailable(focusedChannelObj, prog) ->
+                                "Catch-up available — long-press OK for " +
+                                    "\"Watch from start\"."
+                            prog.start > nowSec ->
+                                "Long-press OK on this programme to set a reminder."
+                            else -> null
+                        }
+                        if (hint != null) {
+                            Text(
+                                text = hint,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontSize = 18.sp,
+                                color = Color(0xFFE0E0E0)
+                            )
+                        }
+                    }
                 } else if (focusedChannelObj != null) {
                     Text(
                         text = displayName(focusedChannelObj),
@@ -811,11 +858,11 @@ fun GuideScreen(
         }
 
         // Side menus (v0.4.1): overlays over the guide — a dim scrim plus
-        // a full-height panel anchored to the left / right edge. No
-        // vertical scrolling: two items on the left, the Settings
-        // sections on the right. Opening one never touches
-        // focusedChannel / focusedProgIdx, so closing returns to the
-        // exact grid position.
+        // a full-height panel anchored to the left / right edge. Two items
+        // on the left, the Settings sections on the right (a scrolling
+        // list since v0.5.0, when the section count reached 14).
+        // Opening one never touches focusedChannel / focusedProgIdx, so
+        // closing returns to the exact grid position.
         if (focusZone == FocusZone.LEFT_MENU || focusZone == FocusZone.RIGHT_MENU) {
             Box(
                 modifier = Modifier
@@ -832,20 +879,29 @@ fun GuideScreen(
                     .border(1.dp, Goat.Border)
                     .padding(horizontal = 24.dp, vertical = 24.dp)
             ) {
-                Column {
-                    Text(
-                        text = if (isLeft) "Menu" else "Settings",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontSize = 28.sp,
-                        color = Color.White
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
+                // The right drawer lists every Settings section (14 in
+                // v0.5.0) — a LazyColumn so the focused section scrolls
+                // into view and the last ones stay reachable on the TV's
+                // output resolution.
+                LazyColumn(
+                    state = drawerListState,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item {
+                        Text(
+                            text = if (isLeft) "Menu" else "Settings",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontSize = 28.sp,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
                     if (isLeft) {
                         val leftLabels = listOf(
                             "Playlists",
                             if (favOnly) "★ Favourites only" else "☆ Favourites"
                         )
-                        leftLabels.forEachIndexed { idx, label ->
+                        items(leftLabels.size) { idx ->
                             Button(
                                 onClick = { activateLeftMenuItem(idx) },
                                 modifier = Modifier
@@ -857,13 +913,10 @@ fun GuideScreen(
                                             focusZone = FocusZone.LEFT_MENU
                                         }
                                     }
-                            ) { Text(label, fontSize = 18.sp) }
-                            if (idx < leftLabels.lastIndex) {
-                                Spacer(modifier = Modifier.height(16.dp))
-                            }
+                            ) { Text(leftLabels[idx], fontSize = 18.sp) }
                         }
                     } else {
-                        SETTINGS_SECTIONS.forEachIndexed { idx, section ->
+                        items(SETTINGS_SECTIONS.size) { idx ->
                             Button(
                                 onClick = { activateRightMenuItem(idx) },
                                 modifier = Modifier
@@ -875,10 +928,7 @@ fun GuideScreen(
                                             focusZone = FocusZone.RIGHT_MENU
                                         }
                                     }
-                            ) { Text(section.title, fontSize = 18.sp) }
-                            if (idx < SETTINGS_SECTIONS.lastIndex) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                            }
+                            ) { Text(SETTINGS_SECTIONS[idx].title, fontSize = 18.sp) }
                         }
                     }
                 }
@@ -888,10 +938,15 @@ fun GuideScreen(
         // Channel options dialog (long-press OK on a channel tile or
         // programme): favourites, reorder, rename — the same controls
         // Manage channels has, in context. Rendered last so it sits
-        // above the guide and any side menu.
+        // above the guide and any side menu. When opened from a
+        // programme it also offers that programme's actions (reminder /
+        // watch from start, v0.5.0).
         val dialogChannel = optionsChannel
+        val dialogProgramme = optionsProgramme
         if (dialogChannel != null) {
             val favIdx = favorites.indexOfFirst { it.id == dialogChannel.id }
+            val prog = dialogProgramme
+            val nowSec = nowMs / 1_000
             ChannelOptionsDialog(
                 channel = dialogChannel,
                 displayName = displayName(dialogChannel),
@@ -902,7 +957,26 @@ fun GuideScreen(
                 onMoveUp = { onMoveFavoriteUp(dialogChannel) },
                 onMoveDown = { onMoveFavoriteDown(dialogChannel) },
                 onRename = { name -> onRenameChannel(dialogChannel, name) },
-                onDismiss = { optionsChannel = null }
+                onDismiss = {
+                    optionsChannel = null
+                    optionsProgramme = null
+                },
+                programmeTitle = prog?.title,
+                programmeTimeText = prog?.let {
+                    "${timeFormat.format(Date(it.start * 1_000))} – " +
+                        timeFormat.format(Date(it.stop * 1_000))
+                },
+                canSetReminder = prog != null && prog.start > nowSec,
+                hasReminder = prog != null &&
+                    hasReminder(dialogChannel, prog),
+                canWatchFromStart = prog != null && prog.start <= nowSec &&
+                    catchupAvailable(dialogChannel, prog),
+                onSetReminder = prog?.let {
+                    { onSetReminder(dialogChannel, it) }
+                },
+                onWatchFromStart = prog?.let {
+                    { onWatchFromStart(dialogChannel, it) }
+                }
             )
         }
     }

@@ -82,6 +82,7 @@ class SettingsStore(private val context: Context) {
         private val KEY_DECODER_FALLBACK = booleanPreferencesKey("decoder_fallback")
         private val KEY_GUIDE_HOURS_AHEAD = stringPreferencesKey("guide_hours_ahead")
         private val KEY_MULTIVIEW_ENABLED = booleanPreferencesKey("multiview_enabled")
+        private val KEY_MULTIVIEW_LAYOUT = stringPreferencesKey("multiview_layout")
         private val KEY_PARENTAL_PIN_HASH = stringPreferencesKey("parental_pin_hash")
         private val KEY_LOCKED_CATEGORIES = stringPreferencesKey("locked_categories")
         private val KEY_LOCKED_CHANNELS = stringPreferencesKey("locked_channel_ids")
@@ -156,6 +157,17 @@ class SettingsStore(private val context: Context) {
     val multiViewEnabled: Flow<Boolean> =
         context.settingsDataStore.data.map { prefs ->
             prefs[KEY_MULTIVIEW_ENABLED] ?: false
+        }
+
+    /**
+     * MultiView pane count (v0.5.0): 2 (default, the proven probe
+     * layout) or 4 (2×2 grid — unproven on the reference hardware, the
+     * plan calls four "a stretch"). Only 2 or 4 are ever stored.
+     */
+    val multiViewLayout: Flow<Int> =
+        context.settingsDataStore.data.map { prefs ->
+            prefs[KEY_MULTIVIEW_LAYOUT]?.toIntOrNull()
+                ?.takeIf { it == 2 || it == 4 } ?: 2
         }
 
     /** SHA-256 hex of the parental PIN, or null when no PIN is set. */
@@ -239,6 +251,12 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit { it[KEY_MULTIVIEW_ENABLED] = enabled }
     }
 
+    suspend fun setMultiViewLayout(panes: Int) {
+        context.settingsDataStore.edit {
+            it[KEY_MULTIVIEW_LAYOUT] = (if (panes == 4) 4 else 2).toString()
+        }
+    }
+
     suspend fun setParentalPinHash(hash: String?) {
         context.settingsDataStore.edit {
             if (hash == null) it.remove(KEY_PARENTAL_PIN_HASH)
@@ -307,6 +325,7 @@ class SettingsStore(private val context: Context) {
         val decoderFallback: Boolean,
         val guideHoursAhead: Int,
         val multiViewEnabled: Boolean,
+        val multiViewLayout: Int = 2,
         val lockedCategories: Set<String>,
         val lockedChannelIds: Set<Int>
     )
@@ -326,6 +345,8 @@ class SettingsStore(private val context: Context) {
             decoderFallback = prefs[KEY_DECODER_FALLBACK] ?: true,
             guideHoursAhead = prefs[KEY_GUIDE_HOURS_AHEAD]?.toIntOrNull() ?: 6,
             multiViewEnabled = prefs[KEY_MULTIVIEW_ENABLED] ?: false,
+            multiViewLayout = prefs[KEY_MULTIVIEW_LAYOUT]?.toIntOrNull()
+                ?.takeIf { it == 2 || it == 4 } ?: 2,
             lockedCategories = prefs[KEY_LOCKED_CATEGORIES]
                 ?.split("\u001f")?.filter { it.isNotEmpty() }?.toSet() ?: emptySet(),
             lockedChannelIds = prefs[KEY_LOCKED_CHANNELS]
@@ -346,6 +367,7 @@ class SettingsStore(private val context: Context) {
             prefs[KEY_DECODER_FALLBACK] = snapshot.decoderFallback
             prefs[KEY_GUIDE_HOURS_AHEAD] = snapshot.guideHoursAhead.toString()
             prefs[KEY_MULTIVIEW_ENABLED] = snapshot.multiViewEnabled
+            prefs[KEY_MULTIVIEW_LAYOUT] = snapshot.multiViewLayout.toString()
             prefs[KEY_LOCKED_CATEGORIES] = snapshot.lockedCategories.joinToString("\u001f")
             prefs[KEY_LOCKED_CHANNELS] = snapshot.lockedChannelIds.sorted().joinToString(",")
         }

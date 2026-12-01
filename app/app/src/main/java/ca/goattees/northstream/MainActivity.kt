@@ -2,6 +2,7 @@ package ca.goattees.northstream
 
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -14,17 +15,26 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import ca.goattees.northstream.data.ApiClient
 import ca.goattees.northstream.data.ApiResult
+import ca.goattees.northstream.data.ArchiveClient
+import ca.goattees.northstream.data.ArchiveMovie
 import ca.goattees.northstream.data.AspectMode
 import ca.goattees.northstream.data.BackupManager
+import ca.goattees.northstream.data.Catchup
+import ca.goattees.northstream.data.CatchupOffer
 import ca.goattees.northstream.data.Channel
 import ca.goattees.northstream.data.ChannelCache
 import ca.goattees.northstream.data.ChannelPrefs
 import ca.goattees.northstream.data.ClockFormat
 import ca.goattees.northstream.data.DiagnosticEntry
 import ca.goattees.northstream.data.GuideChannel
+import ca.goattees.northstream.data.GuideProgramme
+import ca.goattees.northstream.data.PlaylistChannel
 import ca.goattees.northstream.data.PlaylistStore
+import ca.goattees.northstream.data.Reminder
+import ca.goattees.northstream.data.ReminderAlarms
 import ca.goattees.northstream.data.SettingsStore
 import ca.goattees.northstream.data.SourceInfo
+import ca.goattees.northstream.data.StreamInfo
 import ca.goattees.northstream.data.UpdateCheck
 import ca.goattees.northstream.data.UpdateManager
 import ca.goattees.northstream.data.UserPlaylist
@@ -48,14 +58,19 @@ import ca.goattees.northstream.ui.PinEntryScreen
 import ca.goattees.northstream.ui.PlaybackSettingsScreen
 import ca.goattees.northstream.ui.PlaylistsScreen
 import ca.goattees.northstream.ui.PlayerScreen
+import ca.goattees.northstream.ui.ReminderAlertDialog
+import ca.goattees.northstream.ui.RemindersScreen
 import ca.goattees.northstream.ui.SearchScreen
+import ca.goattees.northstream.ui.VodScreen
 import ca.goattees.northstream.ui.SettingsScreen
 import ca.goattees.northstream.ui.SourcesScreen
 import ca.goattees.northstream.ui.StartupScreen
 import ca.goattees.northstream.ui.UpdatesScreen
 import ca.goattees.northstream.ui.VpnScreen
 import ca.goattees.northstream.ui.friendlySourceName
+import androidx.media3.common.MimeTypes
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -89,6 +104,17 @@ import java.util.Locale
  * and of playlists (rename / move up / down on the Playlists screen,
  * stored order in the v5 cache). Playlists opened from the guide
  * return to the guide; from the Settings hub they return to Settings.
+ *
+ * v0.5.0: 4-pane MultiView (2×2, experimental, unproven on hardware);
+ * show reminders (on-device SQLite + AlarmManager best-effort, alert
+ * while running); Stalker Portal playlists (handshake → token →
+ * channel list, temporary links resolved at play time); honest
+ * catch-up from provider data only (Xtream timeshift, Stalker
+ * create_link, M3U catchup attributes — never invented); VOD movies
+ * from the Internet Archive only, app-side (series deferred — no
+ * clean season/episode structure in the Archive data). The MultiView
+ * toggle is wired to Settings → Playback for the first time (it
+ * existed as a setting in v0.4.0 but no screen ever called it).
  */
 class MainActivity : ComponentActivity() {
 
@@ -107,6 +133,7 @@ class MainActivity : ComponentActivity() {
 
     private enum class Screen {
         GUIDE, HOME, PLAYER, SETTINGS, DIAGNOSTICS, MANAGE, SEARCH, MULTIVIEW,
+        VOD, REMINDERS,
         SET_APPEARANCE, SET_PLAYBACK, SET_GUIDE, SET_PLAYLISTS, SET_SOURCES,
         SET_PARENTAL, SET_VPN, SET_STARTUP, SET_BACKUP, SET_UPDATES, SET_ABOUT,
         PIN_GATE
@@ -120,6 +147,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var playbackPrefs: SharedPreferences
     private lateinit var vpnMonitor: VpnMonitor
     private lateinit var updateManager: UpdateManager
+    private lateinit var archiveClient: ArchiveClient
 
     private var screen by mutableStateOf(Screen.GUIDE)
     private var channels by mutableStateOf<List<Channel>>(emptyList())
@@ -161,6 +189,35 @@ class MainActivity : ComponentActivity() {
     private var backupStatus by mutableStateOf<String?>(null)
     private var backupBusy by mutableStateOf(false)
 
+    // Reminders (v0.5.0): on-device only. reminderAlert is the alert
+    // currently on screen (null = none); reminderAlertWasAway marks an
+    // alert for a programme that started while the app was closed.
+    private var reminders by mutableStateOf<List<Reminder>>(emptyList())
+    private var reminderAlert by mutableStateOf<Reminder?>(null)
+    private var reminderAlertWasAway by mutableStateOf(false)
+    private var appForeground by mutableStateOf(false)
+
+    // Playlist channel lookup for catch-up (v0.5.0): playlist channel
+    // by app channel id, and playlist by id. Rebuilt when playlists load.
+    private var playlistChannelById by mutableStateOf<Map<Int, PlaylistChannel>>(emptyMap())
+    private var playlistById by mutableStateOf<Map<Int, UserPlaylist>>(emptyMap())
+
+    // VOD movies (v0.5.0, Internet Archive only, app-side).
+    private var vodQuery by mutableStateOf("")
+    private var vodMovies by mutableStateOf<List<ArchiveMovie>>(emptyList())
+    private var vodStatus by mutableStateOf<String?>(null)
+    private var vodBusy by mutableStateOf(false)
+    private var vodLoaded by mutableStateOf(false)
+    private var vodSelected by mutableStateOf<ArchiveMovie?>(null)
+    private var vodPlayUrl by mutableStateOf<String?>(null)
+    private var vodDetail by mutableStateOf<String?>(null)
+    private var vodPoster by mutableStateOf<Bitmap?>(null)
+    private var vodPosters by mutableStateOf<Map<String, Bitmap>>(emptyMap())
+
+    // Where the player returns to on Back (v0.5.0): the guide for
+    // channels and catch-up, the Movies screen for VOD.
+    private var playerReturnScreen by mutableStateOf(Screen.GUIDE)
+
     // Updates screen state.
     private var updateCheckStatus by mutableStateOf("Not checked yet")
     private var updateAvailable by mutableStateOf<VersionDescriptor?>(null)
@@ -189,6 +246,7 @@ class MainActivity : ComponentActivity() {
         playbackPrefs = getSharedPreferences(PREFS_PLAYBACK, MODE_PRIVATE)
         vpnMonitor = VpnMonitor(applicationContext)
         updateManager = UpdateManager(applicationContext)
+        archiveClient = ArchiveClient()
 
         // Keep the engine on the persisted buffer profile + decoder fallback.
         lifecycleScope.launch {
@@ -203,6 +261,7 @@ class MainActivity : ComponentActivity() {
         }
         vpnMonitor.start()
         loadPlaylists()
+        loadReminders()
         refreshChannels()
         checkForUpdatesQuietly()
 
@@ -232,6 +291,8 @@ class MainActivity : ComponentActivity() {
                     .collectAsState(initial = 6)
                 val multiViewEnabled by settingsStore.multiViewEnabled
                     .collectAsState(initial = false)
+                val multiViewLayout by settingsStore.multiViewLayout
+                    .collectAsState(initial = 2)
                 val pinHash by settingsStore.parentalPinHash
                     .collectAsState(initial = null)
                 val lockedCategories by settingsStore.lockedCategories
@@ -260,6 +321,18 @@ class MainActivity : ComponentActivity() {
                 }.distinct().sorted()
                 val categories = allChannels.flatMap { it.categories ?: emptyList() }
                     .map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+
+                // Reminder check (v0.5.0): every 15 s while the app is
+                // running, fire due reminders. The alert only shows
+                // while the app is in the foreground — a due reminder
+                // that arrives while backgrounded stays fired-but-
+                // unacknowledged and is picked up on the next resume.
+                androidx.compose.runtime.LaunchedEffect(Unit) {
+                    while (true) {
+                        delay(15_000)
+                        checkDueReminders()
+                    }
+                }
 
                 when (screen) {
                     Screen.GUIDE -> GuideScreen(
@@ -294,6 +367,21 @@ class MainActivity : ComponentActivity() {
                         onMoveFavoriteDown = { moveFavorite(it, 1) },
                         onRenameChannel = { channel, name ->
                             renameChannel(channel, name)
+                        },
+                        onSetReminder = { channel, programme ->
+                            setReminder(channel, programme)
+                        },
+                        onWatchFromStart = { channel, programme ->
+                            playCatchup(channel, programme)
+                        },
+                        catchupAvailable = { channel, programme ->
+                            catchupOfferFor(channel, programme) != null
+                        },
+                        hasReminder = { channel, programme ->
+                            reminders.any {
+                                it.channelId == channel.id &&
+                                    it.startMs == programme.start * 1_000
+                            }
                         }
                     )
                     Screen.HOME -> HomeScreen(
@@ -340,6 +428,10 @@ class MainActivity : ComponentActivity() {
                         onManageChannels = { screen = Screen.MANAGE },
                         onOpenGuide = { screen = Screen.GUIDE },
                         onOpenSearch = { screen = Screen.SEARCH },
+                        onOpenMovies = {
+                            if (!vodLoaded) loadVodMovies("")
+                            screen = Screen.VOD
+                        },
                         onOpenMultiView = { screen = Screen.MULTIVIEW }
                     )
                     Screen.PLAYER -> PlayerScreen(
@@ -356,13 +448,46 @@ class MainActivity : ComponentActivity() {
                         onBack = {
                             engine.stop()
                             clearPlaybackState()
-                            screen = Screen.GUIDE
+                            screen = playerReturnScreen
                         }
+                    )
+                    Screen.VOD -> VodScreen(
+                        movies = vodMovies,
+                        query = vodQuery,
+                        statusMessage = vodStatus,
+                        busy = vodBusy,
+                        selectedMovie = vodSelected,
+                        selectedPlayUrl = vodPlayUrl,
+                        selectedPoster = vodPoster,
+                        selectedDetail = vodDetail,
+                        posters = vodPosters,
+                        onRequestPoster = { identifier -> requestVodPoster(identifier) },
+                        onQueryChange = { vodQuery = it },
+                        onSearch = { loadVodMovies(vodQuery) },
+                        onSelectMovie = { movie -> selectVodMovie(movie) },
+                        onPlayMovie = { playVodMovie() },
+                        onBack = { screen = Screen.GUIDE }
+                    )
+                    Screen.REMINDERS -> RemindersScreen(
+                        reminders = reminders,
+                        channelExists = { channelId ->
+                            (channels + playlistChannels).any { it.id == channelId }
+                        },
+                        onCancel = { reminder -> cancelReminder(reminder) },
+                        onDismissMissed = { reminder ->
+                            acknowledgeReminder(reminder)
+                        },
+                        onWatchNow = { reminder -> watchReminder(reminder) },
+                        onBack = { screen = Screen.GUIDE }
                     )
                     Screen.MULTIVIEW -> MultiViewScreen(
                         channels = visibleChannels,
+                        paneCount = multiViewLayout,
                         displayName = { displayName(it) },
                         cache = cache,
+                        resolveStreams = { channel, done ->
+                            resolveChannelStreams(channel, done)
+                        },
                         onBack = { screen = Screen.GUIDE }
                     )
                     Screen.SEARCH -> SearchScreen(
@@ -442,6 +567,8 @@ class MainActivity : ComponentActivity() {
                         playbackSpeed = playbackSpeed,
                         bufferProfile = bufferProfile,
                         decoderFallback = decoderFallback,
+                        multiViewEnabled = multiViewEnabled,
+                        multiViewLayout = multiViewLayout,
                         onSelectAspectMode = { mode ->
                             lifecycleScope.launch { settingsStore.setAspectMode(mode) }
                         },
@@ -453,6 +580,12 @@ class MainActivity : ComponentActivity() {
                         },
                         onToggleDecoderFallback = { enabled ->
                             lifecycleScope.launch { settingsStore.setDecoderFallback(enabled) }
+                        },
+                        onToggleMultiView = { enabled ->
+                            lifecycleScope.launch { settingsStore.setMultiViewEnabled(enabled) }
+                        },
+                        onSelectMultiViewLayout = { panes ->
+                            lifecycleScope.launch { settingsStore.setMultiViewLayout(panes) }
                         },
                         onBack = { screen = Screen.SETTINGS }
                     )
@@ -474,6 +607,9 @@ class MainActivity : ComponentActivity() {
                         onAddM3u = { name, url -> addM3uPlaylist(name, url) },
                         onAddXtream = { name, server, user, pass ->
                             addXtreamPlaylist(name, server, user, pass)
+                        },
+                        onAddStalker = { name, portal, mac, pass ->
+                            addStalkerPlaylist(name, portal, mac, pass)
                         },
                         onRefresh = { playlist -> refreshPlaylist(playlist) },
                         onRemove = { playlist -> removePlaylist(playlist) },
@@ -612,6 +748,21 @@ class MainActivity : ComponentActivity() {
                         onBack = { screen = Screen.GUIDE }
                     )
                 }
+
+                // Reminder alert overlay (v0.5.0): sits above whichever
+                // screen is showing. Dismissing acknowledges it.
+                val alert = reminderAlert
+                if (alert != null) {
+                    ReminderAlertDialog(
+                        reminder = alert,
+                        wasAway = reminderAlertWasAway,
+                        onWatchNow = { watchReminder(alert) },
+                        onDismiss = {
+                            reminderAlert = null
+                            acknowledgeReminder(alert)
+                        }
+                    )
+                }
             }
         }
     }
@@ -651,7 +802,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        appForeground = true
         vpnMonitor.refresh()
+        // A reminder that fired while the app was closed shows once,
+        // the first time the app comes back.
+        checkAwayReminders()
         // Restore the UI screen saved in onPause.
         if (playbackPrefs.getString(KEY_SCREEN, SCREEN_HOME) == SCREEN_PLAYER &&
             playbackPrefs.getString(KEY_URL, null) != null
@@ -661,6 +816,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        appForeground = false
         savePlaybackState()
         super.onPause()
     }
@@ -815,9 +971,23 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             val playlists = cache.getPlaylists()
             val channels = playlistStore.allPlaylistChannels()
+            // Catch-up lookup (v0.5.0): playlist channel by app channel
+            // id, and playlist by id — so the guide can tell, without a
+            // DB hit per programme, whether a channel has provider
+            // catch-up data.
+            val byChannel = mutableMapOf<Int, PlaylistChannel>()
+            val allStored = cache.getAllPlaylistChannels()
+            for (playlist in playlists) {
+                val stored = allStored[playlist.id] ?: continue
+                stored.forEachIndexed { index, pc ->
+                    byChannel[PlaylistStore.playlistChannelId(playlist.id, index)] = pc
+                }
+            }
             withContext(Dispatchers.Main) {
                 userPlaylists = playlists
                 playlistChannels = channels
+                playlistChannelById = byChannel
+                playlistById = playlists.associateBy { it.id }
             }
         }
     }
@@ -879,6 +1049,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun addStalkerPlaylist(
+        name: String,
+        portal: String,
+        mac: String,
+        password: String
+    ) {
+        playlistBusy = true
+        playlistStatus = "Signing in to your portal…"
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val parsed = playlistStore.fetchStalker(portal, mac, password)
+                val id = cache.addPlaylist(name, "stalker", portal, mac, password)
+                cache.replacePlaylistChannels(id.toInt(), parsed)
+                cache.updatePlaylistMeta(
+                    id.toInt(), parsed.size, System.currentTimeMillis(), null
+                )
+                withContext(Dispatchers.Main) {
+                    playlistStatus = "Added \"$name\" — ${parsed.size} channel(s)"
+                    playlistBusy = false
+                    loadPlaylists()
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    playlistStatus = "Could not add portal: " +
+                        (e.message ?: e.javaClass.simpleName)
+                    playlistBusy = false
+                }
+            }
+        }
+    }
+
     private fun refreshPlaylist(playlist: UserPlaylist) {
         playlistBusy = true
         playlistStatus = "Refreshing \"${playlist.name}\"…"
@@ -891,6 +1092,13 @@ class MainActivity : ComponentActivity() {
                                 "Stored login is missing — remove and re-add this playlist"
                             )
                         playlistStore.fetchXtream(
+                            playlist.url, playlist.username ?: "", password
+                        )
+                    }
+                    "stalker" -> {
+                        val password = cache.getPlaylistPassword(playlist.id)
+                            ?: ""
+                        playlistStore.fetchStalker(
                             playlist.url, playlist.username ?: "", password
                         )
                     }
@@ -917,6 +1125,357 @@ class MainActivity : ComponentActivity() {
                     playlistBusy = false
                     loadPlaylists()
                 }
+            }
+        }
+    }
+
+    // ------------------------------------------- Stalker link resolution
+
+    /**
+     * Resolve a Stalker channel's temporary link and play it (live, or
+     * archive when `seriesStartSec` is set). The link is used at once
+     * and never stored. On failure the guide status says why — the
+     * player is not opened with nothing to play.
+     */
+    private fun resolveAndPlayStalker(
+        channel: Channel,
+        cmd: String,
+        seriesStartSec: Long?,
+        title: String? = null
+    ) {
+        val playlistId = PlaylistStore.playlistIdOfChannel(channel.id)
+        val playlist = playlistId?.let { playlistById[it] }
+        if (playlist == null || playlist.kind != "stalker") {
+            guideStatus = "Could not play ${displayName(channel)}: portal login not found"
+            return
+        }
+        playerTitle = title ?: displayName(channel)
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val password = cache.getPlaylistPassword(playlist.id) ?: ""
+                val url = playlistStore.resolveStalkerLink(
+                    playlist.url, playlist.username ?: "", password,
+                    cmd, seriesStartSec
+                )
+                withContext(Dispatchers.Main) {
+                    playerReturnScreen = Screen.GUIDE
+                    engine.play(url, label = playerTitle)
+                    lifecycleScope.launch {
+                        val aspect = runCatching {
+                            settingsStore.aspectMode.first()
+                        }.getOrDefault(AspectMode.DEFAULT)
+                        val speed = runCatching {
+                            settingsStore.playbackSpeed.first()
+                        }.getOrDefault(1.0f)
+                        applyPlaybackSettings(aspect, speed)
+                    }
+                    screen = Screen.PLAYER
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    guideStatus = "Could not play ${displayName(channel)}: " +
+                        (e.message ?: e.javaClass.simpleName)
+                }
+            }
+        }
+    }
+
+    /**
+     * Resolve a channel's streams for MultiView (v0.5.0): Stalker
+     * channels resolve their temporary link first; everything else
+     * passes through unchanged. The callback always runs on the main
+     * thread; an empty list means the portal gave no link.
+     */
+    private fun resolveChannelStreams(
+        channel: Channel,
+        done: (List<StreamInfo>) -> Unit
+    ) {
+        val streams = channel.streams.filter { it.url.isNotEmpty() }
+        val first = streams.firstOrNull()
+        if (first == null || !first.url.startsWith("stalker:")) {
+            done(streams)
+            return
+        }
+        val playlistId = PlaylistStore.playlistIdOfChannel(channel.id)
+        val playlist = playlistId?.let { playlistById[it] }
+        if (playlist == null || playlist.kind != "stalker") {
+            done(emptyList())
+            return
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            val resolved = try {
+                val password = cache.getPlaylistPassword(playlist.id) ?: ""
+                val url = playlistStore.resolveStalkerLink(
+                    playlist.url, playlist.username ?: "", password,
+                    first.url.removePrefix("stalker:"), null
+                )
+                listOf(StreamInfo(url = url, source_name = playlist.name))
+            } catch (e: Exception) {
+                emptyList()
+            }
+            withContext(Dispatchers.Main) { done(resolved) }
+        }
+    }
+
+    // ------------------------------------------------------------ catch-up
+
+    /** The catch-up offer for one programme, or null when the provider
+     * declared no archive for this channel. Catalogue channels never
+     * have one — the shared backend carries no catch-up data. */
+    private fun catchupOfferFor(
+        channel: Channel,
+        programme: GuideProgramme
+    ): CatchupOffer? {
+        val pc = playlistChannelById[channel.id] ?: return null
+        val playlistId = PlaylistStore.playlistIdOfChannel(channel.id)
+        val playlist = playlistId?.let { playlistById[it] }
+        return Catchup.offerFor(
+            pc, playlist, programme.start, programme.stop,
+            System.currentTimeMillis() / 1_000
+        )
+    }
+
+    /** Play a programme from its start, using the provider's own
+     * archive. The URL form comes from the provider's data only —
+     * nothing is fabricated (see Catchup). */
+    private fun playCatchup(channel: Channel, programme: GuideProgramme) {
+        val offer = catchupOfferFor(channel, programme) ?: return
+        playerTitle = "${programme.title} (from start)"
+        when (offer) {
+            is CatchupOffer.Url -> {
+                playerReturnScreen = Screen.GUIDE
+                // Extensionless HLS keeps the v0.2.1 default; a null
+                // mime type here means "HLS" (see Catchup + engine).
+                engine.playUrl(
+                    offer.url,
+                    offer.mimeType ?: MimeTypes.APPLICATION_M3U8,
+                    label = playerTitle
+                )
+                applyCatchupPlaybackSettings()
+                screen = Screen.PLAYER
+            }
+            is CatchupOffer.Xtream -> {
+                val playlist = playlistById[offer.playlistId] ?: return
+                lifecycleScope.launch(Dispatchers.IO) {
+                    try {
+                        val password = cache.getPlaylistPassword(playlist.id)
+                            ?: throw IllegalStateException(
+                                "Stored login is missing — remove and re-add this playlist"
+                            )
+                        val url = Catchup.xtreamTimeshiftUrl(
+                            playlist.url, playlist.username ?: "", password,
+                            offer.streamId, offer.startSec, offer.stopSec
+                        )
+                        withContext(Dispatchers.Main) {
+                            playerReturnScreen = Screen.GUIDE
+                            engine.playUrl(
+                                url, MimeTypes.APPLICATION_M3U8, label = playerTitle
+                            )
+                            applyCatchupPlaybackSettings()
+                            screen = Screen.PLAYER
+                        }
+                    } catch (e: Exception) {
+                        withContext(Dispatchers.Main) {
+                            guideStatus = "Catch-up failed for ${programme.title}: " +
+                                (e.message ?: e.javaClass.simpleName)
+                        }
+                    }
+                }
+            }
+            is CatchupOffer.Stalker -> {
+                val playlistChannel = playlistChannelById[channel.id]
+                val cmd = playlistChannel?.stalkerCmd ?: return
+                resolveAndPlayStalker(channel, cmd, offer.startSec, playerTitle)
+            }
+        }
+    }
+
+    private fun applyCatchupPlaybackSettings() {
+        lifecycleScope.launch {
+            val aspect = runCatching {
+                settingsStore.aspectMode.first()
+            }.getOrDefault(AspectMode.DEFAULT)
+            val speed = runCatching {
+                settingsStore.playbackSpeed.first()
+            }.getOrDefault(1.0f)
+            applyPlaybackSettings(aspect, speed)
+        }
+    }
+
+    // ------------------------------------------------------------ reminders
+
+    /** Load reminders from on-device storage. */
+    private fun loadReminders() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val loaded = cache.getReminders()
+            withContext(Dispatchers.Main) { reminders = loaded }
+        }
+    }
+
+    /** Set a reminder for a future programme (from the guide dialog). */
+    private fun setReminder(channel: Channel, programme: GuideProgramme) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val id = cache.addReminder(
+                channel.id,
+                displayName(channel),
+                programme.title,
+                programme.start * 1_000,
+                programme.stop * 1_000
+            )
+            val reminder = cache.getReminder(id.toInt())
+            if (reminder != null) {
+                ReminderAlarms.schedule(applicationContext, reminder)
+            }
+            val loaded = cache.getReminders()
+            withContext(Dispatchers.Main) {
+                reminders = loaded
+                guideStatus = "Reminder set for \"${programme.title}\""
+            }
+        }
+    }
+
+    /** Cancel a reminder (and its alarm). */
+    private fun cancelReminder(reminder: Reminder) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            cache.deleteReminder(reminder.id)
+            ReminderAlarms.cancel(applicationContext, reminder.id)
+            val loaded = cache.getReminders()
+            withContext(Dispatchers.Main) { reminders = loaded }
+        }
+    }
+
+    /** Mark a fired reminder as seen. */
+    private fun acknowledgeReminder(reminder: Reminder) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            cache.acknowledgeReminder(reminder.id)
+            val loaded = cache.getReminders()
+            withContext(Dispatchers.Main) { reminders = loaded }
+        }
+    }
+
+    /** Poll (v0.5.0): fire due reminders. Only shows the alert while
+     * the app is in the foreground — a due reminder that arrives while
+     * backgrounded stays fired-but-unacknowledged for the next resume. */
+    private fun checkDueReminders() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val due = cache.getDueReminders(System.currentTimeMillis())
+            if (due.isEmpty()) return@launch
+            for (reminder in due) {
+                cache.markReminderFired(reminder.id)
+            }
+            val loaded = cache.getReminders()
+            withContext(Dispatchers.Main) {
+                reminders = loaded
+                if (appForeground && reminderAlert == null) {
+                    reminderAlert = due.first()
+                    reminderAlertWasAway = false
+                }
+            }
+        }
+    }
+
+    /** On resume: surface one reminder that fired while away. */
+    private fun checkAwayReminders() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val missed = cache.getUnacknowledgedFired()
+            if (missed.isEmpty()) return@launch
+            withContext(Dispatchers.Main) {
+                if (reminderAlert == null) {
+                    reminderAlert = missed.first()
+                    reminderAlertWasAway = true
+                }
+            }
+        }
+    }
+
+    /** Play a reminder's channel live (from the alert or the list). */
+    private fun watchReminder(reminder: Reminder) {
+        reminderAlert = null
+        acknowledgeReminder(reminder)
+        val channel = (channels + playlistChannels)
+            .firstOrNull { it.id == reminder.channelId }
+        if (channel != null) {
+            tryPlayChannel(channel)
+        } else {
+            guideStatus = "That channel is no longer available"
+            screen = Screen.GUIDE
+        }
+    }
+
+    // ------------------------------------------------------------------ VOD
+
+    /** Browse (blank query) or search the Archive feature films. */
+    private fun loadVodMovies(query: String) {
+        vodBusy = true
+        vodStatus = "Loading films…"
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val movies = archiveClient.searchMovies(query)
+                withContext(Dispatchers.Main) {
+                    vodMovies = movies
+                    vodBusy = false
+                    vodLoaded = true
+                    vodStatus = if (movies.isEmpty()) {
+                        "No films found — try a different search."
+                    } else {
+                        "${movies.size} film(s) — ${ArchiveClient.SOURCE_LABEL}"
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    vodBusy = false
+                    vodStatus = "Could not load films: " +
+                        (e.message ?: e.javaClass.simpleName)
+                }
+            }
+        }
+    }
+
+    /** Load one film's details (poster + playable file). */
+    private fun selectVodMovie(movie: ArchiveMovie) {
+        vodSelected = movie
+        vodPlayUrl = null
+        vodDetail = "Loading…"
+        vodPoster = vodPosters[movie.identifier]
+        lifecycleScope.launch(Dispatchers.IO) {
+            val poster = archiveClient.fetchPoster(movie.identifier)
+            val file = archiveClient.playableFile(movie.identifier)
+            withContext(Dispatchers.Main) {
+                if (poster != null) {
+                    vodPosters = vodPosters + (movie.identifier to poster)
+                    if (vodSelected?.identifier == movie.identifier) {
+                        vodPoster = poster
+                    }
+                }
+                if (file != null) {
+                    vodPlayUrl = file.directUrl(movie.identifier)
+                    vodDetail = "MP4 · ${file.format ?: "unknown format"}"
+                } else {
+                    vodPlayUrl = null
+                    vodDetail = "This film has no playable MP4 on the Archive."
+                }
+            }
+        }
+    }
+
+    /** Play the selected film's MP4. */
+    private fun playVodMovie() {
+        val movie = vodSelected ?: return
+        val url = vodPlayUrl ?: return
+        playerTitle = movie.title
+        playerReturnScreen = Screen.VOD
+        engine.playUrl(url, MimeTypes.VIDEO_MP4, label = movie.title)
+        applyCatchupPlaybackSettings()
+        screen = Screen.PLAYER
+    }
+
+    /** Fetch one film's poster thumbnail (row or details). */
+    private fun requestVodPoster(identifier: String) {
+        if (vodPosters.containsKey(identifier)) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            val poster = archiveClient.fetchPoster(identifier) ?: return@launch
+            withContext(Dispatchers.Main) {
+                vodPosters = vodPosters + (identifier to poster)
             }
         }
     }
@@ -1103,6 +1662,7 @@ class MainActivity : ComponentActivity() {
         "appearance" -> Screen.SET_APPEARANCE
         "playback" -> Screen.SET_PLAYBACK
         "guide" -> Screen.SET_GUIDE
+        "reminders" -> Screen.REMINDERS
         "playlists" -> Screen.SET_PLAYLISTS
         "channels" -> Screen.MANAGE
         "sources" -> Screen.SET_SOURCES
@@ -1306,7 +1866,15 @@ class MainActivity : ComponentActivity() {
     private fun playChannel(channel: Channel) {
         val streams = channel.streams.filter { it.url.isNotEmpty() }
         if (streams.isEmpty()) return
+        // Stalker channels carry no stored URL — the portal only hands
+        // out temporary links, resolved here at play time.
+        val first = streams.first()
+        if (first.url.startsWith("stalker:")) {
+            resolveAndPlayStalker(channel, first.url.removePrefix("stalker:"), null)
+            return
+        }
         playerTitle = displayName(channel)
+        playerReturnScreen = Screen.GUIDE
         engine.playChannel(streams, label = displayName(channel))
         lifecycleScope.launch {
             val aspect = runCatching {

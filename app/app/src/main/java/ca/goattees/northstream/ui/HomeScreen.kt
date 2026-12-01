@@ -99,6 +99,7 @@ fun HomeScreen(
     onManageChannels: () -> Unit,
     onOpenGuide: () -> Unit,
     onOpenSearch: () -> Unit,
+    onOpenMovies: () -> Unit,
     onOpenMultiView: () -> Unit
 ) {
     val firstFocus = remember { FocusRequester() }
@@ -251,6 +252,7 @@ fun HomeScreen(
                         modifier = Modifier.focusRequester(firstFocus)
                     ) { Text("TV guide", fontSize = 18.sp) }
                     Button(onClick = onOpenSearch) { Text("Search", fontSize = 18.sp) }
+                    Button(onClick = onOpenMovies) { Text("Movies", fontSize = 18.sp) }
                     Button(onClick = onOpenSettings) { Text("Settings", fontSize = 18.sp) }
                     Button(onClick = onOpenDiagnostics) { Text("Diagnostics", fontSize = 18.sp) }
                     Button(onClick = onManageChannels) { Text("Manage channels", fontSize = 18.sp) }

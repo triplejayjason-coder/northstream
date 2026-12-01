@@ -38,7 +38,7 @@ class ChannelCache(context: Context) :
 
     companion object {
         const val DATABASE_NAME = "northstream.db"
-        const val DATABASE_VERSION = 5
+        const val DATABASE_VERSION = 6
         const val MAX_DIAGNOSTIC_ENTRIES = 200
 
         private const val TABLE_CHANNELS = "channels"
@@ -47,6 +47,7 @@ class ChannelCache(context: Context) :
         private const val TABLE_EPG = "epg_programmes"
         private const val TABLE_PLAYLISTS = "user_playlists"
         private const val TABLE_PLAYLIST_CHANNELS = "playlist_channels"
+        private const val TABLE_REMINDERS = "reminders"
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -56,6 +57,7 @@ class ChannelCache(context: Context) :
         createPrefs(db)
         createEpg(db)
         createPlaylists(db)
+        createReminders(db)
         db.execSQL(
             """CREATE TABLE $TABLE_DIAGNOSTICS (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -97,6 +99,11 @@ class ChannelCache(context: Context) :
                     "ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"
             )
             db.execSQL("UPDATE $TABLE_PLAYLISTS SET sort_order = id")
+        }
+        if (oldVersion < 6) {
+            // v6 adds show reminders (v0.5.0). Everything else is
+            // preserved untouched.
+            createReminders(db)
         }
     }
 
@@ -459,6 +466,130 @@ class ChannelCache(context: Context) :
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS idx_playlist_channels_playlist " +
                 "ON $TABLE_PLAYLIST_CHANNELS (playlist_id, sort_index)"
+        )
+    }
+
+    /**
+     * Show reminders (v0.5.0): set from a guide programme, stored
+     * on-device only. `fired` = the start time arrived; `acknowledged`
+     * = the user has seen the alert (or dismissed it). A reminder whose
+     * start passed while the app was closed is still `fired` by the
+     * alarm receiver, and shows as missed until acknowledged.
+     */
+    private fun createReminders(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS $TABLE_REMINDERS (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel_id INTEGER NOT NULL,
+                channel_name TEXT NOT NULL,
+                programme_title TEXT NOT NULL,
+                start_ms INTEGER NOT NULL,
+                stop_ms INTEGER NOT NULL,
+                created_ms INTEGER NOT NULL,
+                fired INTEGER NOT NULL DEFAULT 0,
+                acknowledged INTEGER NOT NULL DEFAULT 0
+            )"""
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_reminders_start " +
+                "ON $TABLE_REMINDERS (start_ms)"
+        )
+    }
+
+    /** Insert a reminder; returns its row id. */
+    fun addReminder(
+        channelId: Int,
+        channelName: String,
+        programmeTitle: String,
+        startMs: Long,
+        stopMs: Long
+    ): Long {
+        val values = ContentValues().apply {
+            put("channel_id", channelId)
+            put("channel_name", channelName)
+            put("programme_title", programmeTitle)
+            put("start_ms", startMs)
+            put("stop_ms", stopMs)
+            put("created_ms", System.currentTimeMillis())
+            put("fired", 0)
+            put("acknowledged", 0)
+        }
+        return writableDatabase.insert(TABLE_REMINDERS, null, values)
+    }
+
+    /** True when a reminder already exists for this channel + programme start. */
+    fun hasReminder(channelId: Int, startMs: Long): Boolean {
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM $TABLE_REMINDERS WHERE channel_id = ? AND start_ms = ?",
+            arrayOf(channelId.toString(), startMs.toString())
+        ).use { cursor -> return cursor.count > 0 }
+    }
+
+    /** All reminders, soonest start first. */
+    fun getReminders(): List<Reminder> {
+        val out = mutableListOf<Reminder>()
+        readableDatabase.query(
+            TABLE_REMINDERS, null, null, null, null, null, "start_ms ASC"
+        ).use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow("id")
+            val chCol = cursor.getColumnIndexOrThrow("channel_id")
+            val nameCol = cursor.getColumnIndexOrThrow("channel_name")
+            val titleCol = cursor.getColumnIndexOrThrow("programme_title")
+            val startCol = cursor.getColumnIndexOrThrow("start_ms")
+            val stopCol = cursor.getColumnIndexOrThrow("stop_ms")
+            val createdCol = cursor.getColumnIndexOrThrow("created_ms")
+            val firedCol = cursor.getColumnIndexOrThrow("fired")
+            val ackCol = cursor.getColumnIndexOrThrow("acknowledged")
+            while (cursor.moveToNext()) {
+                out += Reminder(
+                    id = cursor.getInt(idCol),
+                    channelId = cursor.getInt(chCol),
+                    channelName = cursor.getString(nameCol) ?: "",
+                    programmeTitle = cursor.getString(titleCol) ?: "",
+                    startMs = cursor.getLong(startCol),
+                    stopMs = cursor.getLong(stopCol),
+                    createdMs = cursor.getLong(createdCol),
+                    fired = cursor.getInt(firedCol) == 1,
+                    acknowledged = cursor.getInt(ackCol) == 1
+                )
+            }
+        }
+        return out
+    }
+
+    /** One reminder by id, or null. */
+    fun getReminder(id: Int): Reminder? =
+        getReminders().firstOrNull { it.id == id }
+
+    /** Reminders whose start time has arrived and have not fired yet. */
+    fun getDueReminders(nowMs: Long): List<Reminder> =
+        getReminders().filter { !it.fired && it.startMs <= nowMs }
+
+    /** Reminders that fired but the user has not seen yet. */
+    fun getUnacknowledgedFired(): List<Reminder> =
+        getReminders().filter { it.fired && !it.acknowledged }
+
+    /** Pending (not yet fired) reminders — for re-scheduling alarms after a reboot. */
+    fun getPendingReminders(nowMs: Long): List<Reminder> =
+        getReminders().filter { !it.fired && it.startMs > nowMs }
+
+    fun markReminderFired(id: Int) {
+        val values = ContentValues().apply { put("fired", 1) }
+        writableDatabase.update(
+            TABLE_REMINDERS, values, "id = ?", arrayOf(id.toString())
+        )
+    }
+
+    fun acknowledgeReminder(id: Int) {
+        val values = ContentValues().apply { put("acknowledged", 1) }
+        writableDatabase.update(
+            TABLE_REMINDERS, values, "id = ?", arrayOf(id.toString())
+        )
+    }
+
+    fun deleteReminder(id: Int) {
+        writableDatabase.delete(
+            TABLE_REMINDERS, "id = ?", arrayOf(id.toString())
         )
     }
 

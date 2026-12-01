@@ -75,6 +75,15 @@
             </intent-filter>
         </receiver>
 
+        <!-- Show-reminder alarms (v0.5.0): fired while the app is closed,
+             the receiver marks the reminder fired so the app shows it as
+             missed next time it opens. Explicit intents only — never
+             exported. No notification is posted. -->
+        <receiver
+            android:name=".data.ReminderAlarmReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
         <!-- FileProvider for the in-app updater (§9.2): shares the
              downloaded, validated APK with the system installer only. -->
         <provider

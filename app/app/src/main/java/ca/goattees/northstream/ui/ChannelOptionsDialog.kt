@@ -116,11 +116,24 @@ fun Modifier.onLongPressEnter(onLongPress: () -> Unit): Modifier = composed {
  *   keyboard), pre-filled with the current display name; saving an
  *   empty name clears it and the API name shows again.
  *
+ * Programme actions (v0.5.0, only when the dialog was opened from a
+ * guide programme): "Set reminder" for a future programme, and "Watch
+ * from start" where the provider reports catch-up for this channel.
+ * Both are offered only when the data says they apply — no catch-up
+ * data means no watch-from-start item at all.
+ *
  * Every action writes through MainActivity's existing plumbing
  * (toggleFavorite / moveFavorite / renameChannel), which writes the
  * on-device cache first — nothing here is held only in memory, so
  * renames, reorders and removals survive an app restart.
  */
+private data class DialogMenuItem(
+    val id: String,
+    val label: String,
+    val enabled: Boolean,
+    val action: () -> Unit
+)
+
 @Composable
 fun ChannelOptionsDialog(
     channel: Channel,
@@ -132,24 +145,101 @@ fun ChannelOptionsDialog(
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onRename: (String?) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    programmeTitle: String? = null,
+    programmeTimeText: String? = null,
+    canSetReminder: Boolean = false,
+    hasReminder: Boolean = false,
+    canWatchFromStart: Boolean = false,
+    onSetReminder: (() -> Unit)? = null,
+    onWatchFromStart: (() -> Unit)? = null
 ) {
     val canMoveUp = isFavorite && favIndex > 0
     val canMoveDown = isFavorite && favIndex >= 0 && favIndex < favCount - 1
-    // Menu items: 0 favourite toggle, 1 move up, 2 move down, 3 rename, 4 close.
-    val menuEnabled = listOf(true, canMoveUp, canMoveDown, true, true)
+    // Menu items, in order: favourite toggle, move up, move down,
+    // rename, then the programme actions (when they apply), then Close.
+    // The programme items sit after Rename so the fixed positions of
+    // the channel actions never move.
+    val menuItems = remember(
+        isFavorite, canMoveUp, canMoveDown, canSetReminder, hasReminder,
+        canWatchFromStart, programmeTitle
+    ) {
+        buildList {
+            add(
+                DialogMenuItem(
+                    id = "fav",
+                    label = if (isFavorite) "☆ Remove from favourites"
+                    else "★ Add to favourites",
+                    enabled = true,
+                    action = onToggleFavorite
+                )
+            )
+            add(
+                DialogMenuItem(
+                    id = "up", label = "Move up", enabled = canMoveUp,
+                    action = onMoveUp
+                )
+            )
+            add(
+                DialogMenuItem(
+                    id = "down", label = "Move down", enabled = canMoveDown,
+                    action = onMoveDown
+                )
+            )
+            add(
+                DialogMenuItem(
+                    id = "rename", label = "Rename", enabled = true,
+                    action = {}
+                )
+            )
+            if (canSetReminder) {
+                add(
+                    DialogMenuItem(
+                        id = "reminder",
+                        label = if (hasReminder) {
+                            "Reminder set for this programme"
+                        } else {
+                            "Set reminder for this programme"
+                        },
+                        enabled = !hasReminder,
+                        action = { onSetReminder?.invoke() }
+                    )
+                )
+            }
+            if (canWatchFromStart) {
+                add(
+                    DialogMenuItem(
+                        id = "watch",
+                        label = "Watch from start (catch-up)",
+                        enabled = true,
+                        action = { onWatchFromStart?.invoke() }
+                    )
+                )
+            }
+            add(
+                DialogMenuItem(
+                    id = "close", label = "Close", enabled = true,
+                    action = onDismiss
+                )
+            )
+        }
+    }
+    val menuEnabled = menuItems.map { it.enabled }
+    val renameIndex = menuItems.indexOfFirst { it.id == "rename" }
 
     var selectedIdx by remember { mutableStateOf(0) }
     var renaming by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf(displayName) }
-    val menuFocusers = remember { List(5) { FocusRequester() } }
+    val menuFocusers = remember(menuItems.size) {
+        List(menuItems.size) { FocusRequester() }
+    }
     val renameFocusers = remember { List(3) { FocusRequester() } }
 
     // Keep the selection on an enabled item when the favourite state or
     // the favourites order changes under the open dialog (e.g. the
     // channel was just removed from favourites, disabling Move up/down).
-    LaunchedEffect(isFavorite, favIndex, favCount) {
-        if (!renaming && !menuEnabled[selectedIdx]) {
+    LaunchedEffect(isFavorite, favIndex, favCount, menuItems.size) {
+        if (!renaming && !menuEnabled[selectedIdx.coerceIn(0, menuEnabled.lastIndex)]) {
             selectedIdx = menuEnabled.indexOfFirst { it }
         }
     }
@@ -159,7 +249,8 @@ fun ChannelOptionsDialog(
         if (renaming) {
             renameFocusers[selectedIdx.coerceIn(0, 2)].requestFocus()
         } else {
-            menuFocusers[selectedIdx].requestFocus()
+            menuFocusers[selectedIdx.coerceIn(0, menuFocusers.lastIndex)]
+                .requestFocus()
         }
     }
 
@@ -181,25 +272,24 @@ fun ChannelOptionsDialog(
                 1 -> {
                     onRename(renameText.trim().ifEmpty { null })
                     renaming = false
-                    selectedIdx = 3 // back to the Rename button
+                    selectedIdx = renameIndex
                 }
                 2 -> {
                     renaming = false
-                    selectedIdx = 3
+                    selectedIdx = renameIndex
                 }
             }
             return
         }
-        when (selectedIdx) {
-            0 -> onToggleFavorite()
-            1 -> if (canMoveUp) onMoveUp()
-            2 -> if (canMoveDown) onMoveDown()
-            3 -> {
+        val item = menuItems.getOrNull(selectedIdx) ?: return
+        if (!item.enabled) return
+        when (item.id) {
+            "rename" -> {
                 renameText = displayName
                 renaming = true
                 selectedIdx = 0
             }
-            4 -> onDismiss()
+            else -> item.action()
         }
     }
 
@@ -269,6 +359,23 @@ fun ChannelOptionsDialog(
                     fontSize = 22.sp,
                     color = Color(0xFFE0E0E0)
                 )
+                if (programmeTitle != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = programmeTitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontSize = 20.sp,
+                        color = Color.White
+                    )
+                    if (programmeTimeText != null) {
+                        Text(
+                            text = programmeTimeText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 18.sp,
+                            color = Color(0xFFCCCCCC)
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.height(24.dp))
                 if (renaming) {
                     BasicTextField(
@@ -293,7 +400,7 @@ fun ChannelOptionsDialog(
                         onClick = {
                             onRename(renameText.trim().ifEmpty { null })
                             renaming = false
-                            selectedIdx = 3
+                            selectedIdx = renameIndex
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -306,7 +413,7 @@ fun ChannelOptionsDialog(
                     Button(
                         onClick = {
                             renaming = false
-                            selectedIdx = 3
+                            selectedIdx = renameIndex
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -316,67 +423,30 @@ fun ChannelOptionsDialog(
                             }
                     ) { Text("Cancel", fontSize = 18.sp) }
                 } else {
-                    Button(
-                        onClick = onToggleFavorite,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(menuFocusers[0])
-                            .onFocusChanged { state ->
-                                if (state.isFocused) selectedIdx = 0
-                            }
-                    ) {
-                        Text(
-                            if (isFavorite) "☆ Remove from favourites"
-                            else "★ Add to favourites",
-                            fontSize = 18.sp
-                        )
+                    menuItems.forEachIndexed { idx, item ->
+                        Button(
+                            onClick = {
+                                if (!item.enabled) return@Button
+                                if (item.id == "rename") {
+                                    renameText = displayName
+                                    renaming = true
+                                    selectedIdx = 0
+                                } else {
+                                    item.action()
+                                }
+                            },
+                            enabled = item.enabled,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(menuFocusers[idx])
+                                .onFocusChanged { state ->
+                                    if (state.isFocused) selectedIdx = idx
+                                }
+                        ) { Text(item.label, fontSize = 18.sp) }
+                        if (idx < menuItems.lastIndex) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                        }
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(
-                        onClick = { if (canMoveUp) onMoveUp() },
-                        enabled = canMoveUp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(menuFocusers[1])
-                            .onFocusChanged { state ->
-                                if (state.isFocused) selectedIdx = 1
-                            }
-                    ) { Text("Move up", fontSize = 18.sp) }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(
-                        onClick = { if (canMoveDown) onMoveDown() },
-                        enabled = canMoveDown,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(menuFocusers[2])
-                            .onFocusChanged { state ->
-                                if (state.isFocused) selectedIdx = 2
-                            }
-                    ) { Text("Move down", fontSize = 18.sp) }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(
-                        onClick = {
-                            renameText = displayName
-                            renaming = true
-                            selectedIdx = 0
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(menuFocusers[3])
-                            .onFocusChanged { state ->
-                                if (state.isFocused) selectedIdx = 3
-                            }
-                    ) { Text("Rename", fontSize = 18.sp) }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(menuFocusers[4])
-                            .onFocusChanged { state ->
-                                if (state.isFocused) selectedIdx = 4
-                            }
-                    ) { Text("Close", fontSize = 18.sp) }
                 }
             }
         }
