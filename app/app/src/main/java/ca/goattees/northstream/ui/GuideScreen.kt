@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Button
+import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.MaterialTheme
@@ -68,17 +69,26 @@ import java.util.Locale
  * Time window: now-60min to now+360min. Scale: [DP_PER_MINUTE] dp per
  * minute (3dp/min, so the whole 7-hour window is 1260dp wide).
  *
- * D-pad: up/down moves channel focus; left/right moves programme focus
- * (and scrolls time when reaching the edge); OK on a programme plays
- * that channel. One Up from anywhere in the grid reaches the persistent
- * top menu (Channel list, Settings, Diagnostics, Manage channels);
- * Up from the top menu reaches the Favourites toggle; Down from the
- * top menu returns to the same channel row; Down from Favourites
- * returns to the top menu. Down past the last channel reaches the
- * bottom buttons, which repeat the same four actions. With an empty
- * catalogue the top menu is the initial focus and Up/Down cycles it
- * with the bottom buttons, so the menu is never unreachable.
- * Focus is always kept visible: the list and the time scroll follow it.
+ * D-pad: up/down moves channel focus; left/right moves programme focus.
+ * At the first programme of a channel, Left opens the left side menu
+ * (Playlists, Favourites); at the last programme, Right opens the
+ * right side menu (every Settings section). A channel with no
+ * programmes opens the left menu on Left and the right menu on Right.
+ * Up from the first channel reaches the Favourites toggle; down past
+ * the last channel reaches the bottom buttons. In a side menu Up/Down
+ * moves between items, Enter activates, Back (or pressing back toward
+ * the guide) closes it and returns focus to the exact grid position.
+ * OK on a programme plays that channel. Long-press OK on a channel
+ * tile or a programme opens the channel options dialog (add/remove
+ * favourite, move up/down within the favourites order, rename) — the
+ * same controls Manage channels has, in context. The title row holds
+ * a red "Add playlist" button (Up from the Favourites toggle) that
+ * opens the Playlists screen; the removed top menu bar does not return.
+ * The grid rows are ~10%
+ * smaller than v0.4.0 (92dp rows, 24sp channel names, 18sp programme
+ * titles) while the title bar, Favourites/time header and bottom bar
+ * keep their sizes. Focus is always kept visible: the list and the
+ * time scroll follow it.
  *
  * Honest states only: "No guide data yet" when cache and API are both
  * empty; a cached-guide age line when offline; a "Guide unavailable"
@@ -96,7 +106,15 @@ fun GuideScreen(
     onOpenChannelList: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenDiagnostics: () -> Unit,
-    onManageChannels: () -> Unit
+    onManageChannels: () -> Unit,
+    onOpenPlaylists: () -> Unit,
+    onOpenSettingsSection: (String) -> Unit,
+    onAddPlaylist: () -> Unit,
+    favorites: List<Channel>,
+    onToggleFavorite: (Channel) -> Unit,
+    onMoveFavoriteUp: (Channel) -> Unit,
+    onMoveFavoriteDown: (Channel) -> Unit,
+    onRenameChannel: (Channel, String?) -> Unit
 ) {
     val timeFormat = remember(clockFormat) {
         SimpleDateFormat(
@@ -146,13 +164,18 @@ fun GuideScreen(
     var focusedProgIdx by remember { mutableStateOf(0) }
     var focusZone by remember { mutableStateOf(FocusZone.GRID) }
     var bottomIdx by remember { mutableStateOf(0) }
-    var topIdx by remember { mutableStateOf(0) }
+    var leftMenuIdx by remember { mutableStateOf(0) }
+    var rightMenuIdx by remember { mutableStateOf(0) }
     var focusReady by remember { mutableStateOf(false) }
+    // Channel options dialog (long-press OK): null when closed.
+    var optionsChannel by remember { mutableStateOf<Channel?>(null) }
 
     val listState = rememberLazyListState()
     val timeScroll = rememberScrollState()
     val favFocus = remember { FocusRequester() }
-    val topFocusers = remember { List(4) { FocusRequester() } }
+    val addPlaylistFocus = remember { FocusRequester() }
+    val leftFocusers = remember { List(2) { FocusRequester() } }
+    val rightFocusers = remember { List(SETTINGS_SECTIONS.size) { FocusRequester() } }
     val bottomFocusers = remember { List(4) { FocusRequester() } }
     val progFocusers = remember { mutableMapOf<Pair<Int, Int>, FocusRequester>() }
     val channelFocusers = remember { mutableMapOf<Int, FocusRequester>() }
@@ -169,32 +192,17 @@ fun GuideScreen(
     val bottomLabels = listOf("Channel list", "Settings", "Diagnostics", "Manage channels")
 
     // Initial focus: the now-playing programme of the first visible channel.
-    // With an empty catalogue nothing in the grid is focusable, so the
-    // persistent top menu takes initial focus instead (topIdx 0).
     LaunchedEffect(rows, guide) {
-        if (!focusReady) {
-            if (rows.isNotEmpty()) {
-                focusedChannel = 0
-                focusedProgIdx = nowProgrammeIndex(rows[0])
-                focusZone = FocusZone.GRID
-            } else {
-                focusZone = FocusZone.TOP
-                topIdx = 0
-            }
+        if (!focusReady && rows.isNotEmpty()) {
+            focusedChannel = 0
+            focusedProgIdx = nowProgrammeIndex(rows[0])
+            focusZone = FocusZone.GRID
             focusReady = true
         }
     }
     // Keep indices in range when the list or the guide changes.
     LaunchedEffect(rows) {
-        if (rows.isEmpty()) {
-            // Nothing in the grid is focusable: park focus on the top
-            // menu so the menu stays reachable (same as initial focus).
-            if (focusZone == FocusZone.GRID) {
-                focusZone = FocusZone.TOP
-                topIdx = 0
-            }
-            return@LaunchedEffect
-        }
+        if (rows.isEmpty()) return@LaunchedEffect
         if (focusedChannel > rows.lastIndex) focusedChannel = rows.lastIndex
         val progs = windowProgrammes(rows[focusedChannel])
         if (progs.isEmpty()) {
@@ -206,13 +214,24 @@ fun GuideScreen(
 
     // Keep the focused item visible: scroll the list and the time axis,
     // then move real Compose focus to it so the focus ring shows.
-    // TOP / FAV / BOTTOM are always composed, so they route even when
-    // the grid is empty; GRID needs rows.
-    LaunchedEffect(focusedChannel, focusedProgIdx, focusZone, bottomIdx, topIdx, focusReady) {
+    // The side menus are overlays composed only while open, so focus is
+    // requested after a short delay that lets them attach; GRID needs rows.
+    LaunchedEffect(focusedChannel, focusedProgIdx, focusZone, bottomIdx, leftMenuIdx, rightMenuIdx, focusReady, optionsChannel) {
         if (!focusReady) return@LaunchedEffect
+        // While the channel options dialog is open it owns focus; when
+        // it closes this re-runs and focus returns to the grid position.
+        if (optionsChannel != null) return@LaunchedEffect
         when (focusZone) {
-            FocusZone.TOP -> topFocusers[topIdx].requestFocus()
+            FocusZone.LEFT_MENU -> {
+                delay(50)
+                leftFocusers[leftMenuIdx].requestFocus()
+            }
+            FocusZone.RIGHT_MENU -> {
+                delay(50)
+                rightFocusers[rightMenuIdx].requestFocus()
+            }
             FocusZone.FAV -> favFocus.requestFocus()
+            FocusZone.ADD_PLAYLIST -> addPlaylistFocus.requestFocus()
             FocusZone.BOTTOM -> bottomFocusers[bottomIdx].requestFocus()
             FocusZone.GRID -> {
                 if (rows.isEmpty()) return@LaunchedEffect
@@ -240,16 +259,11 @@ fun GuideScreen(
         }
     }
 
-    fun playFocusedProgramme() {
-        if (rows.isEmpty()) return
-        onPlayChannel(rows[focusedChannel])
-    }
-
     fun moveChannel(delta: Int) {
         if (rows.isEmpty()) return
         val next = focusedChannel + delta
         when {
-            next < 0 -> focusZone = FocusZone.TOP
+            next < 0 -> focusZone = FocusZone.FAV
             next > rows.lastIndex -> {
                 focusZone = FocusZone.BOTTOM
                 bottomIdx = 0
@@ -261,33 +275,65 @@ fun GuideScreen(
         }
     }
 
-    // Edge-scroll nudges are applied in a LaunchedEffect below because
-    // ScrollState.scrollTo is suspend.
-    var timeScrollNudge by remember { mutableStateOf(0) }
+    /** Left edge of the guide opens the left menu, right edge the right
+     * menu: the guide window is fixed at now-60min, so there is nothing
+     * before the first programme to scroll to. The drawer never touches
+     * focusedChannel / focusedProgIdx, so closing it returns to the
+     * exact grid position. */
+    fun openLeftMenu() {
+        leftMenuIdx = 0
+        focusZone = FocusZone.LEFT_MENU
+    }
+
+    fun openRightMenu() {
+        rightMenuIdx = 0
+        focusZone = FocusZone.RIGHT_MENU
+    }
+
+    fun closeDrawer() {
+        focusZone = FocusZone.GRID
+    }
 
     fun moveProgramme(delta: Int) {
         if (rows.isEmpty()) return
         val progs = windowProgrammes(rows[focusedChannel])
-        if (progs.isEmpty()) return
+        if (progs.isEmpty()) {
+            // Focus is on the channel card: Left opens the left menu,
+            // Right opens the right menu.
+            if (delta < 0) openLeftMenu() else openRightMenu()
+            return
+        }
         val next = focusedProgIdx + delta
-        val stepPx = with(density) { (30 * DP_PER_MINUTE).dp.toPx().toInt() }
         when {
-            next < 0 -> timeScrollNudge = -stepPx
-            next > progs.lastIndex -> timeScrollNudge = stepPx
+            next < 0 -> openLeftMenu()
+            next > progs.lastIndex -> openRightMenu()
             else -> focusedProgIdx = next
         }
     }
 
-    LaunchedEffect(timeScrollNudge) {
-        if (timeScrollNudge != 0) {
-            timeScroll.scrollTo(
-                (timeScroll.value + timeScrollNudge).coerceAtLeast(0)
-            )
-            timeScrollNudge = 0
+    fun activateLeftMenuItem(idx: Int) {
+        when (idx) {
+            0 -> onOpenPlaylists()
+            else -> {
+                favOnly = !favOnly
+                closeDrawer()
+            }
         }
     }
 
-    BackHandler(onBack = onOpenChannelList)
+    fun activateRightMenuItem(idx: Int) {
+        onOpenSettingsSection(SETTINGS_SECTIONS[idx].id)
+    }
+
+    BackHandler(onBack = {
+        when {
+            optionsChannel != null -> optionsChannel = null
+            focusZone == FocusZone.LEFT_MENU || focusZone == FocusZone.RIGHT_MENU -> {
+                closeDrawer()
+            }
+            else -> onOpenChannelList()
+        }
+    })
 
     val nowOffsetDp: Dp =
         ((nowMs - windowStartMs) / 60_000f * DP_PER_MINUTE).dp
@@ -301,65 +347,74 @@ fun GuideScreen(
             .fillMaxSize()
             .background(Color(0xFF0A0A0A))
             .onPreviewKeyEvent { event ->
+                // While the channel options dialog is open it handles its
+                // own keys; nothing here may consume them.
+                if (optionsChannel != null) return@onPreviewKeyEvent false
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (event.key) {
                     Key.DirectionUp -> {
                         when (focusZone) {
-                            // One Up from anywhere in the grid reaches the
-                            // top menu; Up from the top menu reaches
-                            // Favourites. With an empty grid the menu cycles
-                            // with the bottom buttons.
-                            FocusZone.GRID -> focusZone = FocusZone.TOP
-                            FocusZone.TOP ->
-                                focusZone = if (rows.isEmpty()) FocusZone.BOTTOM
-                                else FocusZone.FAV
-                            FocusZone.BOTTOM ->
-                                focusZone = if (rows.isEmpty()) FocusZone.TOP
-                                else FocusZone.GRID
-                            FocusZone.FAV -> { /* already at the top */ }
+                            FocusZone.GRID -> moveChannel(-1)
+                            FocusZone.BOTTOM -> focusZone = FocusZone.GRID
+                            FocusZone.FAV -> focusZone = FocusZone.ADD_PLAYLIST
+                            FocusZone.ADD_PLAYLIST -> { /* already at the top */ }
+                            FocusZone.LEFT_MENU ->
+                                if (leftMenuIdx > 0) leftMenuIdx--
+                            FocusZone.RIGHT_MENU ->
+                                if (rightMenuIdx > 0) rightMenuIdx--
                         }
                         true
                     }
                     Key.DirectionDown -> {
                         when (focusZone) {
                             FocusZone.GRID -> moveChannel(1)
-                            FocusZone.FAV -> focusZone = FocusZone.TOP
-                            FocusZone.TOP ->
-                                focusZone = if (rows.isEmpty()) FocusZone.BOTTOM
-                                else FocusZone.GRID
-                            FocusZone.BOTTOM ->
-                                if (rows.isEmpty()) focusZone = FocusZone.TOP
-                                // else already at the bottom
+                            FocusZone.FAV -> focusZone = FocusZone.GRID
+                            FocusZone.ADD_PLAYLIST -> focusZone = FocusZone.FAV
+                            FocusZone.BOTTOM -> { /* already at the bottom */ }
+                            FocusZone.LEFT_MENU ->
+                                if (leftMenuIdx < 1) leftMenuIdx++
+                            FocusZone.RIGHT_MENU ->
+                                if (rightMenuIdx < SETTINGS_SECTIONS.lastIndex) rightMenuIdx++
                         }
                         true
                     }
                     Key.DirectionLeft -> {
                         when (focusZone) {
                             FocusZone.GRID -> moveProgramme(-1)
-                            FocusZone.TOP ->
-                                if (topIdx > 0) topIdx--
+                            FocusZone.RIGHT_MENU -> closeDrawer()
+                            FocusZone.LEFT_MENU -> { /* away from the guide */ }
                             FocusZone.BOTTOM ->
                                 if (bottomIdx > 0) bottomIdx--
                             FocusZone.FAV -> { /* nothing to the left */ }
+                            FocusZone.ADD_PLAYLIST -> { /* nothing to the left */ }
                         }
                         true
                     }
                     Key.DirectionRight -> {
                         when (focusZone) {
                             FocusZone.GRID -> moveProgramme(1)
-                            FocusZone.TOP ->
-                                if (topIdx < bottomLabels.lastIndex) topIdx++
+                            FocusZone.LEFT_MENU -> closeDrawer()
+                            FocusZone.RIGHT_MENU -> { /* away from the guide */ }
                             FocusZone.BOTTOM ->
                                 if (bottomIdx < bottomLabels.lastIndex) bottomIdx++
                             FocusZone.FAV -> { /* nothing to the right */ }
+                            FocusZone.ADD_PLAYLIST -> { /* nothing to the right */ }
                         }
                         true
                     }
                     Key.Enter, Key.NumPadEnter -> {
+                        // In the grid Enter belongs to the focused card:
+                        // a short press plays (the card's onClick), a
+                        // long press opens the channel options dialog
+                        // (onLongPressEnter on the card). Anywhere else
+                        // Enter activates the focused zone item here.
+                        if (focusZone == FocusZone.GRID) return@onPreviewKeyEvent false
                         when (focusZone) {
-                            FocusZone.GRID -> playFocusedProgramme()
+                            FocusZone.GRID -> { /* handled by the focused card */ }
                             FocusZone.FAV -> favOnly = !favOnly
-                            FocusZone.TOP -> bottomActions[topIdx]()
+                            FocusZone.ADD_PLAYLIST -> onAddPlaylist()
+                            FocusZone.LEFT_MENU -> activateLeftMenuItem(leftMenuIdx)
+                            FocusZone.RIGHT_MENU -> activateRightMenuItem(rightMenuIdx)
                             FocusZone.BOTTOM -> bottomActions[bottomIdx]()
                         }
                         true
@@ -369,7 +424,11 @@ fun GuideScreen(
             }
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top bar: title + guide status.
+            // Top bar: title + Add playlist button + guide status. The
+            // button is a single red entry point to the Playlists screen
+            // (M3U / Xtream add forms live there) — NOT a return of the
+            // removed top menu bar. Reached with Up from the Favourites
+            // toggle; Down returns to Favourites.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -382,6 +441,19 @@ fun GuideScreen(
                     color = Color.White
                 )
                 Spacer(modifier = Modifier.weight(1f))
+                Button(
+                    onClick = onAddPlaylist,
+                    colors = ButtonDefaults.colors(
+                        containerColor = Goat.Red,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .focusRequester(addPlaylistFocus)
+                        .onFocusChanged { state ->
+                            if (state.isFocused) focusZone = FocusZone.ADD_PLAYLIST
+                        }
+                ) { Text("Add playlist", fontSize = 18.sp) }
+                Spacer(modifier = Modifier.width(24.dp))
                 Text(
                     text = when {
                         !hasAnyGuide -> "No guide data yet"
@@ -396,36 +468,6 @@ fun GuideScreen(
                         Color(0xFFCCCCCC)
                     }
                 )
-            }
-
-            // Persistent top menu (v0.4.1): the same four actions as the
-            // bottom bar, always visible directly under the title bar so
-            // Settings is one D-pad Up from anywhere in the grid. The
-            // bottom bar is unchanged and still repeats these actions.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Goat.SurfaceMuted)
-                    .border(1.dp, Goat.Border)
-                    .padding(horizontal = 48.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                bottomLabels.forEachIndexed { idx, label ->
-                    Button(
-                        onClick = { bottomActions[idx]() },
-                        modifier = Modifier
-                            .focusRequester(topFocusers[idx])
-                            .onFocusChanged { state ->
-                                if (state.isFocused) {
-                                    topIdx = idx
-                                    focusZone = FocusZone.TOP
-                                }
-                            }
-                    ) { Text(label, fontSize = 18.sp) }
-                    if (idx < bottomLabels.lastIndex) {
-                        Spacer(modifier = Modifier.width(16.dp))
-                    }
-                }
             }
 
             // Fixed header row: Favourites toggle (left) + time slots (right).
@@ -533,6 +575,7 @@ fun GuideScreen(
                                     .weight(CHANNEL_COLUMN_WEIGHT)
                                     .fillMaxHeight()
                                     .focusRequester(channelFocuser(chIdx))
+                                    .onLongPressEnter { optionsChannel = channel }
                                     .onFocusChanged { state ->
                                         if (state.isFocused && focusedChannel != chIdx) {
                                             focusedChannel = chIdx
@@ -543,12 +586,12 @@ fun GuideScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .padding(12.dp),
+                                        .padding(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(64.dp)
+                                            .size(56.dp)
                                             .background(
                                                 tileColor(displayName(channel)),
                                                 shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp)
@@ -567,7 +610,7 @@ fun GuideScreen(
                                         Text(
                                             text = displayName(channel),
                                             style = MaterialTheme.typography.titleMedium,
-                                            fontSize = 26.sp,
+                                            fontSize = 24.sp,
                                             color = Color.White,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -653,6 +696,7 @@ fun GuideScreen(
                                                 .fillMaxHeight()
                                                 .padding(2.dp)
                                                 .focusRequester(progFocuser(chIdx, progIdx))
+                                                .onLongPressEnter { optionsChannel = channel }
                                                 .onFocusChanged { state ->
                                                     if (state.isFocused &&
                                                         (focusedChannel != chIdx || focusedProgIdx != progIdx)
@@ -672,7 +716,7 @@ fun GuideScreen(
                                                 Text(
                                                     text = prog.title,
                                                     style = MaterialTheme.typography.bodyMedium,
-                                                    fontSize = 20.sp,
+                                                    fontSize = 18.sp,
                                                     color = Color.White,
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis
@@ -765,15 +809,111 @@ fun GuideScreen(
                 }
             }
         }
+
+        // Side menus (v0.4.1): overlays over the guide — a dim scrim plus
+        // a full-height panel anchored to the left / right edge. No
+        // vertical scrolling: two items on the left, the Settings
+        // sections on the right. Opening one never touches
+        // focusedChannel / focusedProgIdx, so closing returns to the
+        // exact grid position.
+        if (focusZone == FocusZone.LEFT_MENU || focusZone == FocusZone.RIGHT_MENU) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x99000000))
+            )
+            val isLeft = focusZone == FocusZone.LEFT_MENU
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(380.dp)
+                    .align(if (isLeft) Alignment.CenterStart else Alignment.CenterEnd)
+                    .background(Goat.SurfaceMuted)
+                    .border(1.dp, Goat.Border)
+                    .padding(horizontal = 24.dp, vertical = 24.dp)
+            ) {
+                Column {
+                    Text(
+                        text = if (isLeft) "Menu" else "Settings",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontSize = 28.sp,
+                        color = Color.White
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    if (isLeft) {
+                        val leftLabels = listOf(
+                            "Playlists",
+                            if (favOnly) "★ Favourites only" else "☆ Favourites"
+                        )
+                        leftLabels.forEachIndexed { idx, label ->
+                            Button(
+                                onClick = { activateLeftMenuItem(idx) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(leftFocusers[idx])
+                                    .onFocusChanged { state ->
+                                        if (state.isFocused) {
+                                            leftMenuIdx = idx
+                                            focusZone = FocusZone.LEFT_MENU
+                                        }
+                                    }
+                            ) { Text(label, fontSize = 18.sp) }
+                            if (idx < leftLabels.lastIndex) {
+                                Spacer(modifier = Modifier.height(16.dp))
+                            }
+                        }
+                    } else {
+                        SETTINGS_SECTIONS.forEachIndexed { idx, section ->
+                            Button(
+                                onClick = { activateRightMenuItem(idx) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(rightFocusers[idx])
+                                    .onFocusChanged { state ->
+                                        if (state.isFocused) {
+                                            rightMenuIdx = idx
+                                            focusZone = FocusZone.RIGHT_MENU
+                                        }
+                                    }
+                            ) { Text(section.title, fontSize = 18.sp) }
+                            if (idx < SETTINGS_SECTIONS.lastIndex) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Channel options dialog (long-press OK on a channel tile or
+        // programme): favourites, reorder, rename — the same controls
+        // Manage channels has, in context. Rendered last so it sits
+        // above the guide and any side menu.
+        val dialogChannel = optionsChannel
+        if (dialogChannel != null) {
+            val favIdx = favorites.indexOfFirst { it.id == dialogChannel.id }
+            ChannelOptionsDialog(
+                channel = dialogChannel,
+                displayName = displayName(dialogChannel),
+                isFavorite = favIdx >= 0,
+                favIndex = favIdx,
+                favCount = favorites.size,
+                onToggleFavorite = { onToggleFavorite(dialogChannel) },
+                onMoveUp = { onMoveFavoriteUp(dialogChannel) },
+                onMoveDown = { onMoveFavoriteDown(dialogChannel) },
+                onRename = { name -> onRenameChannel(dialogChannel, name) },
+                onDismiss = { optionsChannel = null }
+            )
+        }
     }
 }
 
-private enum class FocusZone { GRID, FAV, TOP, BOTTOM }
+private enum class FocusZone { GRID, FAV, LEFT_MENU, RIGHT_MENU, BOTTOM, ADD_PLAYLIST }
 
 private const val DP_PER_MINUTE = 3f
 private const val WINDOW_BEFORE_MIN = 60
 private const val WINDOW_AFTER_MIN = 360
-private const val ROW_HEIGHT = 104
+private const val ROW_HEIGHT = 92
 private const val CHANNEL_COLUMN_WEIGHT = 0.28f
 
 /** Initials tile text: first letters of the first two words, upper-cased. */

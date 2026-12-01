@@ -146,7 +146,9 @@ data class UserPlaylist(
     val username: String? = null,
     val channelCount: Int = 0,
     val lastRefreshMs: Long = 0,
-    val lastError: String? = null
+    val lastError: String? = null,
+    /** Stored playlist order (v0.4.1): getPlaylists() returns sort_order ASC. */
+    val sortOrder: Int = 0
 )
 
 /** One channel parsed from a user playlist (M3U or Xtream). */

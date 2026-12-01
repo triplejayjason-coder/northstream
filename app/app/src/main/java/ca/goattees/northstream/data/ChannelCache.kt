@@ -38,7 +38,7 @@ class ChannelCache(context: Context) :
 
     companion object {
         const val DATABASE_NAME = "northstream.db"
-        const val DATABASE_VERSION = 4
+        const val DATABASE_VERSION = 5
         const val MAX_DIAGNOSTIC_ENTRIES = 200
 
         private const val TABLE_CHANNELS = "channels"
@@ -84,6 +84,19 @@ class ChannelCache(context: Context) :
             // v4 adds user playlists (v0.4.0, TiviMate model). Everything
             // else is preserved untouched.
             createPlaylists(db)
+        }
+        if (oldVersion == 4) {
+            // v5 adds a stored order for user playlists (v0.4.1): the
+            // sort_order column on user_playlists, backfilled from the
+            // row id so existing playlists keep the order they were
+            // listed in (id ASC). Only a v4 database needs this — older
+            // ones get the column from createPlaylists above, and fresh
+            // installs from onCreate. Nothing else changes.
+            db.execSQL(
+                "ALTER TABLE $TABLE_PLAYLISTS " +
+                    "ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"
+            )
+            db.execSQL("UPDATE $TABLE_PLAYLISTS SET sort_order = id")
         }
     }
 
@@ -431,7 +444,8 @@ class ChannelCache(context: Context) :
                 password TEXT,
                 channel_count INTEGER NOT NULL DEFAULT 0,
                 last_refresh_ms INTEGER NOT NULL DEFAULT 0,
-                last_error TEXT
+                last_error TEXT,
+                sort_order INTEGER NOT NULL DEFAULT 0
             )"""
         )
         db.execSQL(
@@ -448,7 +462,8 @@ class ChannelCache(context: Context) :
         )
     }
 
-    /** Insert a user playlist; returns its row id. */
+    /** Insert a user playlist; returns its row id. New playlists go at
+     * the end of the stored order (max sort_order + 1). */
     fun addPlaylist(
         name: String,
         kind: String,
@@ -456,21 +471,67 @@ class ChannelCache(context: Context) :
         username: String?,
         password: String?
     ): Long {
+        val db = writableDatabase
+        val maxOrder = db.rawQuery(
+            "SELECT MAX(sort_order) FROM $TABLE_PLAYLISTS", null
+        ).use { cursor ->
+            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getInt(0) else -1
+        }
         val values = ContentValues().apply {
             put("name", name)
             put("kind", kind)
             put("url", url)
             put("username", username)
             put("password", password)
+            put("sort_order", maxOrder + 1)
         }
-        return writableDatabase.insert(TABLE_PLAYLISTS, null, values)
+        return db.insert(TABLE_PLAYLISTS, null, values)
     }
 
-    /** All user playlists (passwords NOT included — see getPlaylistPassword). */
+    /** Rename a playlist's display name only — the URL / server login
+     * underneath is untouched. */
+    fun renamePlaylist(playlistId: Int, name: String) {
+        val values = ContentValues().apply { put("name", name) }
+        writableDatabase.update(
+            TABLE_PLAYLISTS, values, "id = ?", arrayOf(playlistId.toString())
+        )
+    }
+
+    /** Swap two playlists' stored order (Move up / Move down). */
+    fun swapPlaylistOrder(idA: Int, idB: Int) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val orderA = db.rawQuery(
+                "SELECT sort_order FROM $TABLE_PLAYLISTS WHERE id = ?",
+                arrayOf(idA.toString())
+            ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else null }
+            val orderB = db.rawQuery(
+                "SELECT sort_order FROM $TABLE_PLAYLISTS WHERE id = ?",
+                arrayOf(idB.toString())
+            ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else null }
+            if (orderA != null && orderB != null) {
+                db.execSQL(
+                    "UPDATE $TABLE_PLAYLISTS SET sort_order = ? WHERE id = ?",
+                    arrayOf<Any?>(orderB, idA)
+                )
+                db.execSQL(
+                    "UPDATE $TABLE_PLAYLISTS SET sort_order = ? WHERE id = ?",
+                    arrayOf<Any?>(orderA, idB)
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** All user playlists (passwords NOT included — see getPlaylistPassword),
+     * in the user's stored order. */
     fun getPlaylists(): List<UserPlaylist> {
         val out = mutableListOf<UserPlaylist>()
         readableDatabase.query(
-            TABLE_PLAYLISTS, null, null, null, null, null, "id ASC"
+            TABLE_PLAYLISTS, null, null, null, null, null, "sort_order ASC, id ASC"
         ).use { cursor ->
             val idCol = cursor.getColumnIndexOrThrow("id")
             val nameCol = cursor.getColumnIndexOrThrow("name")
@@ -480,6 +541,7 @@ class ChannelCache(context: Context) :
             val countCol = cursor.getColumnIndexOrThrow("channel_count")
             val refreshCol = cursor.getColumnIndexOrThrow("last_refresh_ms")
             val errCol = cursor.getColumnIndexOrThrow("last_error")
+            val orderCol = cursor.getColumnIndexOrThrow("sort_order")
             while (cursor.moveToNext()) {
                 out += UserPlaylist(
                     id = cursor.getInt(idCol),
@@ -489,7 +551,8 @@ class ChannelCache(context: Context) :
                     username = cursor.getString(userCol),
                     channelCount = cursor.getInt(countCol),
                     lastRefreshMs = cursor.getLong(refreshCol),
-                    lastError = cursor.getString(errCol)
+                    lastError = cursor.getString(errCol),
+                    sortOrder = cursor.getInt(orderCol)
                 )
             }
         }

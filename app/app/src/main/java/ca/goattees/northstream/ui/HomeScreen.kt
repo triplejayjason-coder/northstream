@@ -1,6 +1,7 @@
 package ca.goattees.northstream.ui
 
 import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -62,6 +63,8 @@ data class CategoryGroup(val label: String, val channels: List<Channel>)
  * - Favorites row first (only when the user has favorites).
  * - Then one section per category, channels in the user's order.
  * - Playlist channels are marked "Playlist · <name>" in the subtitle.
+ * - Each channel card shows "Now: <programme title>" under the name
+ *   when the guide has a current programme for that channel.
  *
  * Honest states only: the channel list shows "No channels yet — the
  * catalogue is empty" when the API returns none, and cached data is
@@ -74,6 +77,12 @@ fun HomeScreen(
     favorites: List<Channel>,
     groups: List<CategoryGroup>,
     displayName: (Channel) -> String,
+    nowProgrammeTitle: (Channel) -> String?,
+    isFavorite: (Channel) -> Boolean,
+    onToggleFavorite: (Channel) -> Unit,
+    onMoveFavoriteUp: (Channel) -> Unit,
+    onMoveFavoriteDown: (Channel) -> Unit,
+    onRenameChannel: (Channel, String?) -> Unit,
     backendStatus: String,
     isCachedData: Boolean,
     cacheAgeText: String?,
@@ -94,6 +103,25 @@ fun HomeScreen(
 ) {
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { firstFocus.requestFocus() }
+
+    // Channel options dialog (long-press OK on a card): the same
+    // favourites / move / rename controls as Manage channels, in
+    // context. optionsFocusKey remembers which card opened it so focus
+    // returns there when the dialog closes.
+    var optionsChannel by remember { mutableStateOf<Channel?>(null) }
+    var optionsFocusKey by remember { mutableStateOf<String?>(null) }
+    val cardFocusers = remember { mutableMapOf<String, FocusRequester>() }
+    fun cardFocuser(key: String): FocusRequester =
+        cardFocusers.getOrPut(key) { FocusRequester() }
+    LaunchedEffect(optionsChannel) {
+        if (optionsChannel == null && optionsFocusKey != null) {
+            delay(50)
+            cardFocuser(optionsFocusKey!!).requestFocus()
+        }
+    }
+    BackHandler(enabled = optionsChannel != null, onBack = {
+        optionsChannel = null
+    })
 
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -234,6 +262,16 @@ fun HomeScreen(
 
             item {
                 Text(
+                    text = "Tip: long-press OK on any channel for options — " +
+                        "favourites, move, rename.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 18.sp,
+                    color = Goat.TextMuted
+                )
+            }
+
+            item {
+                Text(
                     text = "Test Stream",
                     style = MaterialTheme.typography.titleLarge,
                     fontSize = 28.sp,
@@ -282,6 +320,12 @@ fun HomeScreen(
                         ChannelCard(
                             channel = channel,
                             displayName = displayName(channel),
+                            nowTitle = nowProgrammeTitle(channel),
+                            focusRequester = cardFocuser("fav-${channel.id}"),
+                            onLongPress = {
+                                optionsFocusKey = "fav-${channel.id}"
+                                optionsChannel = channel
+                            },
                             onClick = { onPlayChannel(channel) }
                         )
                     }
@@ -324,12 +368,38 @@ fun HomeScreen(
                             ChannelCard(
                                 channel = channel,
                                 displayName = displayName(channel),
+                                nowTitle = nowProgrammeTitle(channel),
+                                focusRequester = cardFocuser("ch-${channel.id}"),
+                                onLongPress = {
+                                    optionsFocusKey = "ch-${channel.id}"
+                                    optionsChannel = channel
+                                },
                                 onClick = { onPlayChannel(channel) }
                             )
                         }
                     }
                 }
             }
+        }
+
+        // Channel options dialog (long-press OK on a card): favourites,
+        // move within the favourites order, rename. Same controls as
+        // Manage channels, in context.
+        val dialogChannel = optionsChannel
+        if (dialogChannel != null) {
+            val favIdx = favorites.indexOfFirst { it.id == dialogChannel.id }
+            ChannelOptionsDialog(
+                channel = dialogChannel,
+                displayName = displayName(dialogChannel),
+                isFavorite = favIdx >= 0,
+                favIndex = favIdx,
+                favCount = favorites.size,
+                onToggleFavorite = { onToggleFavorite(dialogChannel) },
+                onMoveUp = { onMoveFavoriteUp(dialogChannel) },
+                onMoveDown = { onMoveFavoriteDown(dialogChannel) },
+                onRename = { name -> onRenameChannel(dialogChannel, name) },
+                onDismiss = { optionsChannel = null }
+            )
         }
     }
 }
@@ -360,6 +430,9 @@ private fun ServiceChip(
 private fun ChannelCard(
     channel: Channel,
     displayName: String,
+    nowTitle: String?,
+    focusRequester: FocusRequester,
+    onLongPress: () -> Unit,
     onClick: () -> Unit
 ) {
     val subtitle = buildList {
@@ -382,7 +455,10 @@ private fun ChannelCard(
             containerColor = Goat.Surface,
             contentColor = Goat.Text
         ),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .focusRequester(focusRequester)
+            .onLongPressEnter(onLongPress)
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
             Text(
@@ -391,6 +467,20 @@ private fun ChannelCard(
                 fontSize = 26.sp,
                 color = Goat.Text
             )
+            // Current programme from the guide data (nothing extra when
+            // there is no current programme — no placeholder, no invented
+            // text). The guide tile already shows Now/Next; this is the
+            // same "Now" line for the channel list.
+            if (nowTitle != null) {
+                Text(
+                    text = "Now: $nowTitle",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 18.sp,
+                    color = Goat.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             if (subtitle.isNotEmpty()) {
                 Text(
                     text = subtitle,

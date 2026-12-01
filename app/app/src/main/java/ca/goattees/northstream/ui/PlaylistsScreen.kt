@@ -12,8 +12,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +30,7 @@ import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import ca.goattees.northstream.data.UserPlaylist
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -45,6 +47,12 @@ import java.util.Locale
  * SQLite) and is NEVER sent to the shared backend catalogue. This is
  * how a paid subscription is used in the app: the user enters their
  * own subscription's playlist or login here.
+ *
+ * Each playlist card also edits in place (v0.4.1): Rename (display
+ * name only — the URL / login underneath is untouched), Move up /
+ * Move down (the stored playlist order, persisted on-device), Refresh
+ * and Remove. The order is the order playlists are listed everywhere
+ * else (Home Services row, merged playlist channels).
  */
 @Composable
 fun PlaylistsScreen(
@@ -55,6 +63,9 @@ fun PlaylistsScreen(
     onAddXtream: (name: String, server: String, username: String, password: String) -> Unit,
     onRefresh: (UserPlaylist) -> Unit,
     onRemove: (UserPlaylist) -> Unit,
+    onRename: (UserPlaylist, String) -> Unit,
+    onMoveUp: (UserPlaylist) -> Unit,
+    onMoveDown: (UserPlaylist) -> Unit,
     onBack: () -> Unit
 ) {
     val timeFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
@@ -64,7 +75,23 @@ fun PlaylistsScreen(
     var server by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var renamingId by remember { mutableStateOf<Int?>(null) }
+    var renameText by remember { mutableStateOf("") }
     val firstFocus = remember { FocusRequester() }
+    val renameFocus = remember { FocusRequester() }
+    // Focus lands on "Add M3U playlist" on entry (v0.4.1: the guide's
+    // "Add playlist" button opens this screen — the button carried the
+    // requester but nothing ever requested focus on it).
+    LaunchedEffect(Unit) {
+        delay(50)
+        firstFocus.requestFocus()
+    }
+    LaunchedEffect(renamingId) {
+        if (renamingId != null) {
+            delay(50)
+            renameFocus.requestFocus()
+        }
+    }
     BackHandler(onBack = onBack)
 
     Box(
@@ -115,7 +142,7 @@ fun PlaylistsScreen(
                     SettingsBody("No playlists added yet.")
                 }
             } else {
-                items(playlists, key = { it.id }) { playlist ->
+                itemsIndexed(playlists, key = { _, playlist -> playlist.id }) { index, playlist ->
                     Card(
                         onClick = {},
                         shape = Goat.CardShape,
@@ -154,15 +181,60 @@ fun PlaylistsScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.height(12.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Button(
-                                    onClick = { onRefresh(playlist) },
-                                    enabled = !busy
-                                ) { Text("Refresh", fontSize = 18.sp) }
-                                Button(
-                                    onClick = { onRemove(playlist) },
-                                    enabled = !busy
-                                ) { Text("Remove", fontSize = 18.sp) }
+                            if (renamingId == playlist.id) {
+                                // Rename (v0.4.1): same text-field pattern
+                                // as Manage channels — on-screen keyboard,
+                                // pre-filled with the current name. Only
+                                // the display name changes; the URL /
+                                // server login underneath is untouched.
+                                SettingsTextField(
+                                    label = "Playlist name",
+                                    value = renameText,
+                                    onValueChange = { renameText = it },
+                                    focusRequester = renameFocus
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Button(
+                                        onClick = {
+                                            onRename(playlist, renameText.trim())
+                                            renamingId = null
+                                        },
+                                        enabled = !busy && renameText.isNotBlank()
+                                    ) { Text("Save name", fontSize = 18.sp) }
+                                    Button(onClick = { renamingId = null }) {
+                                        Text("Cancel", fontSize = 18.sp)
+                                    }
+                                }
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Button(
+                                        onClick = { onRefresh(playlist) },
+                                        enabled = !busy
+                                    ) { Text("Refresh", fontSize = 18.sp) }
+                                    Button(
+                                        onClick = { onRemove(playlist) },
+                                        enabled = !busy
+                                    ) { Text("Remove", fontSize = 18.sp) }
+                                    Button(
+                                        onClick = {
+                                            renameText = playlist.name
+                                            renamingId = playlist.id
+                                        },
+                                        enabled = !busy
+                                    ) { Text("Rename", fontSize = 18.sp) }
+                                }
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Button(
+                                        onClick = { onMoveUp(playlist) },
+                                        enabled = !busy && index > 0
+                                    ) { Text("Move up", fontSize = 18.sp) }
+                                    Button(
+                                        onClick = { onMoveDown(playlist) },
+                                        enabled = !busy && index < playlists.lastIndex
+                                    ) { Text("Move down", fontSize = 18.sp) }
+                                }
                             }
                         }
                     }

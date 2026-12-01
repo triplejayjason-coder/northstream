@@ -80,6 +80,15 @@ import java.util.Locale
  * player menu; experimental 2-stream MultiView behind a default-Off
  * setting. The single-stream playback path (PlaybackEngine, buffer
  * profiles, stream fallback, HLS mime-type fix) is untouched.
+ *
+ * v0.4.1: the guide's persistent top menu is gone, replaced by side
+ * menus (Left: Playlists / Favourites; Right: every Settings section),
+ * a smaller guide grid, a red "Add playlist" button in the guide title
+ * row, a "Now:" line on channel-list cards, and in-context editing of
+ * favourites (long-press channel options: favourite, move, rename)
+ * and of playlists (rename / move up / down on the Playlists screen,
+ * stored order in the v5 cache). Playlists opened from the guide
+ * return to the guide; from the Settings hub they return to Settings.
  */
 class MainActivity : ComponentActivity() {
 
@@ -138,6 +147,11 @@ class MainActivity : ComponentActivity() {
     // Playlists screen state.
     private var playlistStatus by mutableStateOf<String?>(null)
     private var playlistBusy by mutableStateOf(false)
+
+    // Where the Playlists screen was opened from: the guide (side-menu
+    // "Playlists" or title-row "Add playlist") returns to the GUIDE;
+    // the Settings hub returns to SETTINGS.
+    private var playlistsOpenedFromGuide by mutableStateOf(false)
 
     // Parental PIN gate: the channel waiting for a correct PIN.
     private var pendingChannel by mutableStateOf<Channel?>(null)
@@ -262,13 +276,46 @@ class MainActivity : ComponentActivity() {
                             diagnostics = cache.getDiagnostics()
                             screen = Screen.DIAGNOSTICS
                         },
-                        onManageChannels = { screen = Screen.MANAGE }
+                        onManageChannels = { screen = Screen.MANAGE },
+                        onOpenPlaylists = {
+                            playlistsOpenedFromGuide = true
+                            screen = Screen.SET_PLAYLISTS
+                        },
+                        onOpenSettingsSection = { id ->
+                            screen = screenForSettingsSection(id)
+                        },
+                        onAddPlaylist = {
+                            playlistsOpenedFromGuide = true
+                            screen = Screen.SET_PLAYLISTS
+                        },
+                        favorites = favoriteChannels,
+                        onToggleFavorite = { toggleFavorite(it) },
+                        onMoveFavoriteUp = { moveFavorite(it, -1) },
+                        onMoveFavoriteDown = { moveFavorite(it, 1) },
+                        onRenameChannel = { channel, name ->
+                            renameChannel(channel, name)
+                        }
                     )
                     Screen.HOME -> HomeScreen(
                         channels = visibleChannels,
                         favorites = favoriteChannels,
                         groups = groups,
                         displayName = { displayName(it) },
+                        nowProgrammeTitle = { channel ->
+                            val nowSec = System.currentTimeMillis() / 1_000
+                            guide.firstOrNull { it.channel_id == channel.id }
+                                ?.programmes
+                                ?.firstOrNull {
+                                    it.start <= nowSec && nowSec < it.stop
+                                }?.title
+                        },
+                        isFavorite = { isFavorite(it) },
+                        onToggleFavorite = { toggleFavorite(it) },
+                        onMoveFavoriteUp = { moveFavorite(it, -1) },
+                        onMoveFavoriteDown = { moveFavorite(it, 1) },
+                        onRenameChannel = { channel, name ->
+                            renameChannel(channel, name)
+                        },
                         backendStatus = backendStatus,
                         isCachedData = isCachedData,
                         cacheAgeText = cacheAgeText,
@@ -374,22 +421,8 @@ class MainActivity : ComponentActivity() {
                     }
                     Screen.SETTINGS -> SettingsScreen(
                         onOpenSection = { id ->
-                            screen = when (id) {
-                                "appearance" -> Screen.SET_APPEARANCE
-                                "playback" -> Screen.SET_PLAYBACK
-                                "guide" -> Screen.SET_GUIDE
-                                "playlists" -> Screen.SET_PLAYLISTS
-                                "channels" -> Screen.MANAGE
-                                "sources" -> Screen.SET_SOURCES
-                                "parental" -> Screen.SET_PARENTAL
-                                "vpn" -> Screen.SET_VPN
-                                "startup" -> Screen.SET_STARTUP
-                                "backup" -> Screen.SET_BACKUP
-                                "updates" -> Screen.SET_UPDATES
-                                "about" -> Screen.SET_ABOUT
-                                "diagnostics" -> Screen.DIAGNOSTICS
-                                else -> Screen.SETTINGS
-                            }
+                            playlistsOpenedFromGuide = false
+                            screen = screenForSettingsSection(id)
                         },
                         onBack = { screen = Screen.GUIDE }
                     )
@@ -444,7 +477,19 @@ class MainActivity : ComponentActivity() {
                         },
                         onRefresh = { playlist -> refreshPlaylist(playlist) },
                         onRemove = { playlist -> removePlaylist(playlist) },
-                        onBack = { screen = Screen.SETTINGS }
+                        onRename = { playlist, name ->
+                            renamePlaylist(playlist, name)
+                        },
+                        onMoveUp = { playlist -> movePlaylist(playlist, -1) },
+                        onMoveDown = { playlist -> movePlaylist(playlist, 1) },
+                        onBack = {
+                            screen = if (playlistsOpenedFromGuide) {
+                                Screen.GUIDE
+                            } else {
+                                Screen.SETTINGS
+                            }
+                            playlistsOpenedFromGuide = false
+                        }
                     )
                     Screen.SET_SOURCES -> SourcesScreen(
                         sources = sources,
@@ -886,6 +931,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Rename a playlist's display name (the URL / login underneath is
+     * untouched). The rename is written to on-device SQLite first, then
+     * the playlists reload — the new name shows on the playlist card,
+     * the Home Services chip and the "Playlist · <name>" subtitles,
+     * and survives a restart. */
+    private fun renamePlaylist(playlist: UserPlaylist, name: String) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            cache.renamePlaylist(playlist.id, name)
+            withContext(Dispatchers.Main) {
+                playlistStatus = "Renamed to \"$name\""
+                loadPlaylists()
+            }
+        }
+    }
+
+    /** Move a playlist one step in the stored playlist order (delta -1 =
+     * up, +1 = down): swap sort_order with the neighbouring playlist.
+     * getPlaylists() returns sort_order ASC, so the list, the Home
+     * Services row and the merged playlist-channel order all follow the
+     * move immediately, and it survives a restart. */
+    private fun movePlaylist(playlist: UserPlaylist, delta: Int) {
+        val index = userPlaylists.indexOfFirst { it.id == playlist.id }
+        val otherIndex = index + delta
+        if (index < 0 || otherIndex < 0 || otherIndex > userPlaylists.lastIndex) return
+        val other = userPlaylists[otherIndex]
+        lifecycleScope.launch(Dispatchers.IO) {
+            cache.swapPlaylistOrder(playlist.id, other.id)
+            withContext(Dispatchers.Main) { loadPlaylists() }
+        }
+    }
+
     // ------------------------------------------------------- backup / restore
 
     private fun exportBackupTo(uri: Uri) {
@@ -1021,6 +1097,25 @@ class MainActivity : ComponentActivity() {
 
     // ------------------------------------------------------- channel management
 
+    /** Settings section id → screen, shared by the Settings hub and the
+     * guide's right side menu (same mapping, one place). */
+    private fun screenForSettingsSection(id: String): Screen = when (id) {
+        "appearance" -> Screen.SET_APPEARANCE
+        "playback" -> Screen.SET_PLAYBACK
+        "guide" -> Screen.SET_GUIDE
+        "playlists" -> Screen.SET_PLAYLISTS
+        "channels" -> Screen.MANAGE
+        "sources" -> Screen.SET_SOURCES
+        "parental" -> Screen.SET_PARENTAL
+        "vpn" -> Screen.SET_VPN
+        "startup" -> Screen.SET_STARTUP
+        "backup" -> Screen.SET_BACKUP
+        "updates" -> Screen.SET_UPDATES
+        "about" -> Screen.SET_ABOUT
+        "diagnostics" -> Screen.DIAGNOSTICS
+        else -> Screen.SETTINGS
+    }
+
     /** Local display name (Phase 3 rename), falling back to the API name. */
     private fun displayName(channel: Channel): String =
         prefs[channel.id]?.displayName?.takeIf { it.isNotBlank() }
@@ -1147,6 +1242,34 @@ class MainActivity : ComponentActivity() {
             cache.swapSortOrder(channel.id, other.id)
             val loaded = cache.getChannelPrefs()
             withContext(Dispatchers.Main) { prefs = loaded }
+        }
+    }
+
+    /** Move a favourite one step WITHIN the favourites order (delta -1 =
+     * up, +1 = down). The favourites order is the stored channel sort
+     * order, so this swaps sort_order with the nearest favourite
+     * neighbour — not with the neighbour in the full list, which might
+     * not be a favourite and would leave the row visibly unchanged.
+     * Both neighbours are favourites, so both have pref rows and the
+     * swap always applies; the row and the guide's Favourites view
+     * recompute from prefs, so the move shows immediately and survives
+     * a restart (SQLite, like every other pref write here). */
+    private fun moveFavorite(channel: Channel, delta: Int) {
+        lifecycleScope.launch {
+            val disabled = runCatching {
+                settingsStore.disabledSourceIds.first()
+            }.getOrDefault(emptySet())
+            val favs = visibleChannels(channels + playlistChannels, disabled)
+                .filter { isFavorite(it) }
+            val index = favs.indexOfFirst { it.id == channel.id }
+            val otherIndex = index + delta
+            if (index < 0 || otherIndex < 0 || otherIndex > favs.lastIndex) return@launch
+            val other = favs[otherIndex]
+            lifecycleScope.launch(Dispatchers.IO) {
+                cache.swapSortOrder(channel.id, other.id)
+                val loaded = cache.getChannelPrefs()
+                withContext(Dispatchers.Main) { prefs = loaded }
+            }
         }
     }
 
