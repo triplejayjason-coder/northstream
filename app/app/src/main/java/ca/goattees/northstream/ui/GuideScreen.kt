@@ -38,6 +38,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import ca.goattees.northstream.data.ProBridge
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -197,7 +198,11 @@ fun GuideScreen(
     val favFocus = remember { FocusRequester() }
     val addPlaylistFocus = remember { FocusRequester() }
     val leftFocusers = remember { List(2) { FocusRequester() } }
-    val rightFocusers = remember { List(SETTINGS_SECTIONS.size) { FocusRequester() } }
+    // Right-drawer sections (v0.8.0): the same list the Settings hub
+    // shows, Premium included when the Pro module is present. Computed
+    // once — the focus list below is sized from it.
+    val drawerSections = remember { settingsSections(ProBridge.hasPro) }
+    val rightFocusers = remember { List(drawerSections.size) { FocusRequester() } }
     val bottomFocusers = remember { List(4) { FocusRequester() } }
     val progFocusers = remember { mutableMapOf<Pair<Int, Int>, FocusRequester>() }
     val channelFocusers = remember { mutableMapOf<Int, FocusRequester>() }
@@ -346,7 +351,7 @@ fun GuideScreen(
     }
 
     fun activateRightMenuItem(idx: Int) {
-        onOpenSettingsSection(SETTINGS_SECTIONS[idx].id)
+        onOpenSettingsSection(drawerSections[idx].id)
     }
 
     BackHandler(onBack = {
@@ -401,7 +406,7 @@ fun GuideScreen(
                             FocusZone.LEFT_MENU ->
                                 if (leftMenuIdx < 1) leftMenuIdx++
                             FocusZone.RIGHT_MENU ->
-                                if (rightMenuIdx < SETTINGS_SECTIONS.lastIndex) rightMenuIdx++
+                                if (rightMenuIdx < drawerSections.lastIndex) rightMenuIdx++
                         }
                         true
                     }
@@ -926,7 +931,7 @@ fun GuideScreen(
                             ) { Text(leftLabels[idx], fontSize = 18.sp) }
                         }
                     } else {
-                        items(SETTINGS_SECTIONS.size) { idx ->
+                        items(drawerSections.size) { idx ->
                             Button(
                                 onClick = { activateRightMenuItem(idx) },
                                 modifier = Modifier
@@ -938,7 +943,7 @@ fun GuideScreen(
                                             focusZone = FocusZone.RIGHT_MENU
                                         }
                                     }
-                            ) { Text(SETTINGS_SECTIONS[idx].title, fontSize = 18.sp) }
+                            ) { Text(drawerSections[idx].title, fontSize = 18.sp) }
                         }
                     }
                 }

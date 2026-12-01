@@ -13,6 +13,11 @@ declare(strict_types=1);
  *
  * Rules (plan §14):
  * - READ-ONLY. There are no write endpoints in v1, and none are added here.
+ *   (The v0.8.0 Premium write endpoints — licence validation, sync
+ *   upload, Square webhook — live in LicenceApi.php / SquareWebhook.php
+ *   and are routed separately in public/index.php; they are the
+ *   documented exceptions, authenticated by licence key / Square
+ *   signature instead of the app token.)
  * - Auth: read-only token from config, as `Authorization: Bearer <token>`
  *   or `?token=`. Missing/wrong token → 401 JSON. The token is treated as
  *   PUBLIC KNOWLEDGE — it grants nothing beyond read-only public data.

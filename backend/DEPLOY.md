@@ -838,3 +838,195 @@ Then re-run the 4.5 queries: the columns must be gone and the counts
 unchanged. A rollback is a repo + host change, not a data loss event:
 no rows are deleted by the reverse ALTERs (the DROP COLUMNs remove
 only the new, empty/defaulted columns).
+
+---
+
+# Premium (v0.8.0) — licence server + cloud sync (2026-12-01)
+
+Open-core Premium (PREMIUM-PLAN.md): everything in v0.7.0 stays free;
+Pro is the licence server + cloud sync, built in the private
+`northstream-pro` repo. This section deploys ONLY the backend half.
+No Square products, payment links or subscriptions are created by
+this repo — Square setup is a separate step (6.3), and the app's
+Premium screen shows "checkout link not set up yet" until the
+checkout URL is in the host config.
+
+## 6.1 — Apply migration 006
+
+In phpMyAdmin, open `xdhb2564_northstream` → Import tab → choose
+`backend/migrations/006-premium.sql` → Go. It is idempotent
+(re-importing is safe: `IF NOT EXISTS`). It creates `licences`,
+`licence_devices` and `sync_data`; it inserts, updates or deletes NO
+rows, and changes no approval state.
+
+Verify afterwards:
+
+```sql
+SHOW TABLES LIKE 'licence%';   -- licences, licence_devices
+SHOW TABLES LIKE 'sync_data';  -- sync_data
+SELECT COUNT(*) FROM licences;       -- 0 (no licence exists yet)
+SELECT COUNT(*) FROM licence_devices; -- 0
+SELECT COUNT(*) FROM sync_data;      -- 0
+```
+
+## 6.2 — Copy the new files
+
+```text
+backend/src/LicenceApi.php, SquareWebhook.php
+                  →  /home/xdhb2564/northstream-src/     (alongside the other src/*.php)
+backend/src/Config.php, bootstrap.php, Api.php
+backend/public/index.php
+                  →  re-copy over the Phase 2/3/5 files in their same locations
+backend/migrations/006-premium.sql
+                  → applied via phpMyAdmin (6.1), not copied to the host
+```
+
+`public/index.php` resolves its `src/` paths layout-agnostically, so
+re-copying it is safe — no host patching. Do NOT copy `src/` into the
+docroot, and do NOT copy any `config.php` into the repo or the docroot.
+
+## 6.3 — Host config keys + Square setup (separate step)
+
+Add to the host config (`/home/xdhb2564/northstream-config/config.php`,
+0600) — empty values are valid until Square is wired:
+
+```php
+'square_webhook_secret' => '',  // Square webhook signature key
+'square_checkout_url'   => '',  // Square checkout / payment-link URL
+```
+
+Square setup (owner / dashboard work, NOT done by this deploy):
+
+1. In Square, create the Premium products: yearly C$19.99 (a
+   subscription) and lifetime C$59.99 (one-time). Note the checkout /
+   payment-link URL and put it in `square_checkout_url`.
+2. In Square → Webhooks, subscribe to `invoice.payment_made` and
+   `subscription.updated` at
+   `https://northstream.goat-tees.ca/api/v1/square/webhook`.
+   Copy the webhook signature key into `square_webhook_secret`.
+3. Until both values are set, the webhook refuses deliveries (500)
+   and the app shows "checkout link not set up yet" — both honest,
+   neither breaks the free app.
+
+The webhook's email sender is `info@goat-tees.ca` (SquareWebhook.php):
+verify the host can send mail (WHC hosting can) with a test payment
+before announcing Premium. A licence whose buyer email never arrives
+is logged as `square.licence_no_email` (no key in the log); the owner
+reissues a key with the script in 6.7.
+
+## 6.4 — Syntax check on the host (extends step g)
+
+```sh
+/usr/local/bin/php -l /home/xdhb2564/northstream-src/LicenceApi.php
+/usr/local/bin/php -l /home/xdhb2564/northstream-src/SquareWebhook.php
+/usr/local/bin/php -l /home/xdhb2564/northstream-src/Config.php
+/usr/local/bin/php -l /home/xdhb2564/northstream-src/bootstrap.php
+/usr/local/bin/php -l /home/xdhb2564/northstream.goat-tees.ca/index.php
+```
+
+Fix any parse error before testing anything. (Syntax was also checked
+on the build VM with php 8.3 — this host check is the deploy gate.)
+
+## 6.5 — Smoke tests (after 6.1–6.4, no Square needed)
+
+```sh
+# 1. Config endpoint (public, no auth): checkout URL empty until 6.3.
+curl -s https://northstream.goat-tees.ca/api/v1/licence/config
+# → {"checkout_url":""}
+
+# 2. Unknown licence key: valid=false, never an error page.
+curl -s -X POST https://northstream.goat-tees.ca/api/v1/licence/validate \
+  -H 'Content-Type: application/json' \
+  -d '{"licence_key":"NSP-AAAA-BBBB-CCCC-DDDD","device_id":"smoke-test"}'
+# → {"valid":false,"reason":"unknown_key","checkout_url":""}
+
+# 3. Sync download with an unknown key: valid=false.
+curl -s -X POST https://northstream.goat-tees.ca/api/v1/sync/download \
+  -H 'Content-Type: application/json' \
+  -d '{"licence_key":"NSP-AAAA-BBBB-CCCC-DDDD","device_id":"smoke-test","data_type":"favourites"}'
+# → {"valid":false,"reason":"unknown_key"}
+
+# 4. Webhook with no signature: 401 (Square retries; that is correct).
+curl -s -o /dev/null -w '%{http_code}\n' -X POST \
+  https://northstream.goat-tees.ca/api/v1/square/webhook \
+  -H 'Content-Type: application/json' -d '{"type":"ping"}'
+# → 401
+
+# 5. The free catalogue is untouched by this deploy.
+curl -s "https://northstream.goat-tees.ca/api/v1/channels?token=<api_token>" | head -c 120
+# → {"channels":[...]} — same counts as before (1,481 channels / 1,546 streams)
+```
+
+## 6.6 — Verification queries (phpMyAdmin, after the first real licence)
+
+```sql
+-- 1. Licences by plan/status (sanity after the first Square payment)
+SELECT plan, status, COUNT(*) FROM licences GROUP BY plan, status;
+
+-- 2. No licence has more devices than its limit (must be 0)
+SELECT COUNT(*) AS over_limit_licences FROM licences l
+WHERE (SELECT COUNT(*) FROM licence_devices d WHERE d.licence_id = l.id)
+    > l.device_limit;
+
+-- 3. Sync rows per type (sanity after the first real sync)
+SELECT data_type, COUNT(*) FROM sync_data GROUP BY data_type;
+
+-- 4. §3.5 re-check — the Premium deploy must not change this.
+--    (Must equal the pre-deploy approved+active count, nothing more.)
+SELECT COUNT(*) AS servable_without_approval FROM streams
+WHERE approval_status = 'approved' AND status = 'active';
+```
+
+## 6.7 — One-time licence issue (testing Pro before Square is wired)
+
+Run once via cPanel Terminal / CLI PHP on the host, then delete the
+script file. It generates a key, stores ONLY its SHA-256 hash, and
+prints the key ONCE — the key is never stored or logged anywhere
+else. Give the printed key to the test device (Settings → Premium).
+Use it to prove the licence + sync path end to end before the first
+real Square payment.
+
+```php
+<?php
+// /tmp/ns-issue-licence.php — DELETE AFTER RUNNING. Never commit.
+$config = require '/home/xdhb2564/northstream-config/config.php';
+require '/home/xdhb2564/northstream-src/LicenceApi.php';
+$pdo = new PDO(
+    'mysql:host=' . ($config['db_host'] ?? $config['host']) . ';dbname='
+        . ($config['db_name'] ?? $config['database']) . ';charset=utf8mb4',
+    $config['db_user'] ?? $config['username'],
+    $config['db_pass'] ?? $config['password'],
+    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
+);
+$plan = ($argv[1] ?? 'yearly') === 'lifetime' ? 'lifetime' : 'yearly';
+$key = LicenceApi::generateKey();
+$stmt = $pdo->prepare(
+    'INSERT INTO licences (key_hash, key_hint, plan, status, device_limit,'
+    . ' expires_at) VALUES (?, ?, ?, ?, 5, ?)'
+);
+$stmt->execute([
+    LicenceApi::hashKey($key), substr($key, -4), $plan, 'active',
+    $plan === 'yearly' ? gmdate('Y-m-d H:i:s', time() + 365 * 86400) : null,
+]);
+echo "Licence issued ({$plan}, id " . $pdo->lastInsertId() . "): {$key}\n";
+echo "Give this key to the test device. It is printed here and nowhere else.\n";
+```
+
+Run: `/usr/local/bin/php /tmp/ns-issue-licence.php yearly`
+(or `... lifetime`), then `rm /tmp/ns-issue-licence.php`.
+
+## 6.8 — Rollback (if the migration fails)
+
+Only roll back if NO licences, devices or sync rows exist — verify
+first (`SELECT COUNT(*) FROM licences` etc. must all be 0). Then:
+
+```sql
+DROP TABLE IF EXISTS `sync_data`;
+DROP TABLE IF EXISTS `licence_devices`;
+DROP TABLE IF EXISTS `licences`;
+```
+
+And revert the PHP files from git (the commit before the v0.8.0
+commit — check `git log`) and re-copy them to the host, then `php -l`
+each. A rollback deletes only the new, empty tables; no catalogue,
+approval or guide data is touched.

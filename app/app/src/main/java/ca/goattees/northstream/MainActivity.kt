@@ -38,6 +38,7 @@ import ca.goattees.northstream.data.GuideProgramme
 import ca.goattees.northstream.data.HlsRecorder
 import ca.goattees.northstream.data.PlaylistChannel
 import ca.goattees.northstream.data.PlaylistStore
+import ca.goattees.northstream.data.ProBridge
 import ca.goattees.northstream.data.Recording
 import ca.goattees.northstream.data.RecordingManager
 import ca.goattees.northstream.data.Reminder
@@ -58,6 +59,15 @@ import ca.goattees.northstream.data.formatRecordingDuration
 import ca.goattees.northstream.data.hashPin
 import ca.goattees.northstream.playback.BufferProfile
 import ca.goattees.northstream.playback.PlaybackEngine
+import ca.goattees.northstream.proapi.ChannelPrefSync
+import ca.goattees.northstream.proapi.FavouritesPayload
+import ca.goattees.northstream.proapi.PlaylistSyncItem
+import ca.goattees.northstream.proapi.PlaylistsPayload
+import ca.goattees.northstream.proapi.SettingsSnapshot
+import ca.goattees.northstream.proapi.SyncLocalData
+import ca.goattees.northstream.proapi.SyncType
+import ca.goattees.northstream.proapi.VodPositionSync
+import ca.goattees.northstream.proapi.VodPositionsPayload
 import ca.goattees.northstream.ui.AboutScreen
 import ca.goattees.northstream.ui.AppearanceScreen
 import ca.goattees.northstream.ui.BackupScreen
@@ -180,7 +190,7 @@ class MainActivity : ComponentActivity() {
         VOD, REMINDERS, RECORDINGS,
         SET_APPEARANCE, SET_PLAYBACK, SET_GUIDE, SET_PLAYLISTS, SET_SOURCES,
         SET_PARENTAL, SET_VPN, SET_STARTUP, SET_BACKUP, SET_UPDATES, SET_ABOUT,
-        SET_COMPANION,
+        SET_COMPANION, SET_PREMIUM,
         PIN_GATE
     }
 
@@ -456,6 +466,16 @@ class MainActivity : ComponentActivity() {
         loadVodPositions()
         refreshChannels()
         checkForUpdatesQuietly()
+
+        // Premium (v0.8.0, open-core): load the Pro module when it is
+        // on the classpath (release builds), else the free fallback.
+        // The startup sync then downloads newer server data and
+        // uploads local changes — only when a licence is stored.
+        ProBridge.init(applicationContext, tvSyncLocalData)
+        lifecycleScope.launch {
+            ProBridge.current.initialize()
+            ProBridge.current.startupSync()
+        }
 
         setContent {
             androidx.tv.material3.MaterialTheme {
@@ -899,7 +919,8 @@ class MainActivity : ComponentActivity() {
                             playlistsOpenedFromGuide = false
                             screen = screenForSettingsSection(id)
                         },
-                        onBack = { screen = Screen.GUIDE }
+                        onBack = { screen = Screen.GUIDE },
+                        includePremium = ProBridge.hasPro
                     )
                     Screen.SET_APPEARANCE -> AppearanceScreen(
                         clockFormat = clockFormat,
@@ -1106,6 +1127,16 @@ class MainActivity : ComponentActivity() {
                                     settingsStore.setCompanionToken(null)
                                 }
                             },
+                            onBack = { screen = Screen.SETTINGS }
+                        )
+                    }
+                    Screen.SET_PREMIUM -> {
+                        // Premium screen lives in the private :pro
+                        // module; the entry is only shown when it is
+                        // present, so this branch never runs on the
+                        // free build (the fallback renders a plain
+                        // "not included" note instead of crashing).
+                        ProBridge.current.PremiumScreen(
                             onBack = { screen = Screen.SETTINGS }
                         )
                     }
@@ -1420,6 +1451,7 @@ class MainActivity : ComponentActivity() {
                     playlistStatus = "Added \"$name\" — ${parsed.size} channel(s)"
                     playlistBusy = false
                     loadPlaylists()
+                    localDataChanged("playlists")
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
@@ -1451,6 +1483,7 @@ class MainActivity : ComponentActivity() {
                     playlistStatus = "Added \"$name\" — ${parsed.size} channel(s)"
                     playlistBusy = false
                     loadPlaylists()
+                    localDataChanged("playlists")
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
@@ -1482,6 +1515,7 @@ class MainActivity : ComponentActivity() {
                     playlistStatus = "Added \"$name\" — ${parsed.size} channel(s)"
                     playlistBusy = false
                     loadPlaylists()
+                    localDataChanged("playlists")
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
@@ -1928,7 +1962,10 @@ class MainActivity : ComponentActivity() {
                 cache.saveVodPosition(movie.identifier, pos, dur)
             }
             val loaded = cache.getVodPositions()
-            withContext(Dispatchers.Main) { vodPositions = loaded }
+            withContext(Dispatchers.Main) {
+                vodPositions = loaded
+                localDataChanged("vod_positions")
+            }
         }
     }
 
@@ -2285,6 +2322,7 @@ class MainActivity : ComponentActivity() {
             withContext(Dispatchers.Main) {
                 playlistStatus = "Removed \"${playlist.name}\""
                 loadPlaylists()
+                localDataChanged("playlists")
             }
         }
     }
@@ -2300,6 +2338,7 @@ class MainActivity : ComponentActivity() {
             withContext(Dispatchers.Main) {
                 playlistStatus = "Renamed to \"$name\""
                 loadPlaylists()
+                localDataChanged("playlists")
             }
         }
     }
@@ -2316,7 +2355,10 @@ class MainActivity : ComponentActivity() {
         val other = userPlaylists[otherIndex]
         lifecycleScope.launch(Dispatchers.IO) {
             cache.swapPlaylistOrder(playlist.id, other.id)
-            withContext(Dispatchers.Main) { loadPlaylists() }
+            withContext(Dispatchers.Main) {
+                loadPlaylists()
+                localDataChanged("playlists")
+            }
         }
     }
 
@@ -2368,6 +2410,7 @@ class MainActivity : ComponentActivity() {
                         "channel setting(s) applied. Your PIN and playlists were " +
                         "not part of the backup."
                     reloadPrefs()
+                    localDataChanged("favourites")
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
@@ -2473,6 +2516,7 @@ class MainActivity : ComponentActivity() {
         "updates" -> Screen.SET_UPDATES
         "about" -> Screen.SET_ABOUT
         "companion" -> Screen.SET_COMPANION
+        "premium" -> Screen.SET_PREMIUM
         "diagnostics" -> Screen.DIAGNOSTICS
         else -> Screen.SETTINGS
     }
@@ -2555,6 +2599,142 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ------------------------------------------------------ cloud sync (v0.8.0)
+
+    /** Mark one syncable data type as locally changed, and ask the Pro
+     * provider to upload it (debounced; a no-op without a licence). */
+    private fun localDataChanged(type: String) {
+        lifecycleScope.launch { settingsStore.markSyncDirty(type) }
+        ProBridge.requestSync()
+    }
+
+    /** The Pro provider's window into this activity's local data.
+     * Applies are last-write-wins at the provider level (only newer
+     * server data reaches here) and always DB-first. Playlist
+     * matching is by (kind, url): credentials and channel rows are
+     * never replaced by sync — only name/order change, and an
+     * Xtream/Stalker playlist restored from the server waits for the
+     * owner to sign in again on this device before its channels come
+     * back. */
+    private val tvSyncLocalData = object : SyncLocalData {
+        override suspend fun readFavourites(): FavouritesPayload =
+            withContext(Dispatchers.IO) {
+                FavouritesPayload(
+                    cache.getChannelPrefs().values.map {
+                        ChannelPrefSync(
+                            it.channelId, it.favorite, it.hidden,
+                            it.displayName, it.sortOrder
+                        )
+                    }
+                )
+            }
+
+        override suspend fun applyFavourites(payload: FavouritesPayload) {
+            withContext(Dispatchers.IO) {
+                cache.replaceChannelPrefs(
+                    payload.prefs.map {
+                        ChannelPrefs(
+                            channelId = it.channel_id,
+                            favorite = it.favorite,
+                            hidden = it.hidden,
+                            displayName = it.display_name,
+                            sortOrder = it.sort_order
+                        )
+                    }
+                )
+            }
+            reloadPrefs()
+        }
+
+        override suspend fun readPlaylists(): PlaylistsPayload =
+            withContext(Dispatchers.IO) {
+                PlaylistsPayload(
+                    cache.getPlaylists().map {
+                        PlaylistSyncItem(it.name, it.kind, it.url, it.sortOrder)
+                    }
+                )
+            }
+
+        override suspend fun applyPlaylists(payload: PlaylistsPayload) {
+            withContext(Dispatchers.IO) {
+                val local = cache.getPlaylists()
+                val serverKeys = payload.playlists.map { it.kind to it.url }.toSet()
+                for (p in local) {
+                    if ((p.kind to p.url) !in serverKeys) {
+                        cache.deletePlaylist(p.id)
+                    }
+                }
+                for (item in payload.playlists) {
+                    val match = cache.getPlaylists().firstOrNull {
+                        it.kind == item.kind && it.url == item.url
+                    }
+                    if (match != null) {
+                        if (match.name != item.name) {
+                            cache.renamePlaylist(match.id, item.name)
+                        }
+                        if (match.sortOrder != item.sort_order) {
+                            cache.setPlaylistOrder(match.id, item.sort_order)
+                        }
+                    } else {
+                        val id = cache.addPlaylist(
+                            item.name, item.kind, item.url, null, null
+                        )
+                        if (item.kind == "m3u") {
+                            withContext(Dispatchers.Main) {
+                                refreshPlaylist(
+                                    UserPlaylist(
+                                        id.toInt(), item.name, item.kind, item.url
+                                    )
+                                )
+                            }
+                        } else {
+                            cache.updatePlaylistMeta(
+                                id.toInt(), 0, System.currentTimeMillis(),
+                                "Sign in again on this device to restore channels."
+                            )
+                        }
+                    }
+                }
+            }
+            withContext(Dispatchers.Main) { loadPlaylists() }
+        }
+
+        override suspend fun readSettings(): SettingsSnapshot =
+            settingsStore.snapshotSettings()
+
+        override suspend fun applySettings(snapshot: SettingsSnapshot) {
+            // markDirty=false: this copy came DOWN from the server;
+            // stamping it dirty would bounce it straight back up.
+            settingsStore.restoreSettings(snapshot, markDirty = false)
+        }
+
+        override suspend fun readVodPositions(): VodPositionsPayload =
+            withContext(Dispatchers.IO) {
+                VodPositionsPayload(
+                    cache.getVodPositions().values.map {
+                        VodPositionSync(it.identifier, it.positionMs, it.durationMs, it.updatedMs)
+                    }
+                )
+            }
+
+        override suspend fun applyVodPositions(payload: VodPositionsPayload) {
+            withContext(Dispatchers.IO) {
+                cache.replaceVodPositions(
+                    payload.positions.map {
+                        VodPosition(
+                            it.identifier, it.position_ms, it.duration_ms,
+                            System.currentTimeMillis()
+                        )
+                    }
+                )
+            }
+            loadVodPositions()
+        }
+
+        override suspend fun localUpdatedAt(type: SyncType): Long =
+            settingsStore.syncDirtyMs(type.id)
+    }
+
     /** Pref writes go to the DB first, then the in-memory map — the UI
      * never shows a state the DB does not have. */
     private fun toggleFavorite(channel: Channel) {
@@ -2565,6 +2745,7 @@ class MainActivity : ComponentActivity() {
                 prefs = prefs + (channel.id to
                     (prefs[channel.id] ?: ChannelPrefs(channel.id))
                         .copy(favorite = next))
+                localDataChanged("favourites")
             }
         }
     }
@@ -2577,6 +2758,7 @@ class MainActivity : ComponentActivity() {
                 prefs = prefs + (channel.id to
                     (prefs[channel.id] ?: ChannelPrefs(channel.id))
                         .copy(hidden = next))
+                localDataChanged("favourites")
             }
         }
     }
@@ -2588,6 +2770,7 @@ class MainActivity : ComponentActivity() {
                 prefs = prefs + (channel.id to
                     (prefs[channel.id] ?: ChannelPrefs(channel.id))
                         .copy(displayName = name))
+                localDataChanged("favourites")
             }
         }
     }
@@ -2602,7 +2785,10 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             cache.swapSortOrder(channel.id, other.id)
             val loaded = cache.getChannelPrefs()
-            withContext(Dispatchers.Main) { prefs = loaded }
+            withContext(Dispatchers.Main) {
+                prefs = loaded
+                localDataChanged("favourites")
+            }
         }
     }
 
@@ -2629,7 +2815,10 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch(Dispatchers.IO) {
                 cache.swapSortOrder(channel.id, other.id)
                 val loaded = cache.getChannelPrefs()
-                withContext(Dispatchers.Main) { prefs = loaded }
+                withContext(Dispatchers.Main) {
+                    prefs = loaded
+                    localDataChanged("favourites")
+                }
             }
         }
     }

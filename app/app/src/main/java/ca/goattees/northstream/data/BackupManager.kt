@@ -1,5 +1,6 @@
 package ca.goattees.northstream.data
 
+import ca.goattees.northstream.proapi.SettingsSnapshot
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -30,7 +31,7 @@ data class BackupFile(
     val app: String = "North Streams",
     val backupVersion: Int = 1,
     val exportedAtMs: Long = 0,
-    val settings: SettingsStore.SettingsSnapshot? = null,
+    val settings: SettingsSnapshot? = null,
     val channelPrefs: List<BackupChannelPref> = emptyList()
 )
 
@@ -39,7 +40,7 @@ object BackupManager {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
 
     fun buildBackup(
-        settings: SettingsStore.SettingsSnapshot,
+        settings: SettingsSnapshot,
         prefs: Map<Int, ChannelPrefs>
     ): String {
         val file = BackupFile(

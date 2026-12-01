@@ -45,6 +45,16 @@ import ca.goattees.northstream.data.CatchupOffer
 import ca.goattees.northstream.data.Channel
 import ca.goattees.northstream.data.ChannelCache
 import ca.goattees.northstream.data.ChannelPrefs
+import ca.goattees.northstream.data.ProBridge
+import ca.goattees.northstream.proapi.ChannelPrefSync
+import ca.goattees.northstream.proapi.FavouritesPayload
+import ca.goattees.northstream.proapi.PlaylistSyncItem
+import ca.goattees.northstream.proapi.PlaylistsPayload
+import ca.goattees.northstream.proapi.SettingsSnapshot
+import ca.goattees.northstream.proapi.SyncLocalData
+import ca.goattees.northstream.proapi.SyncType
+import ca.goattees.northstream.proapi.VodPositionSync
+import ca.goattees.northstream.proapi.VodPositionsPayload
 import ca.goattees.northstream.data.DiagnosticEntry
 import ca.goattees.northstream.data.DownloadResult
 import ca.goattees.northstream.data.GuideChannel
@@ -85,7 +95,7 @@ enum class PhoneScreen {
     CHANNELS, GUIDE, VOD, SETTINGS, PLAYER,
     PLAYLISTS, REMINDERS,
     SET_PLAYBACK, SET_GUIDE, SET_PARENTAL, SET_BACKUP, SET_UPDATES,
-    SET_ABOUT, SET_DIAGNOSTICS, PIN_GATE
+    SET_ABOUT, SET_DIAGNOSTICS, SET_PREMIUM, PIN_GATE
 }
 
 /**
@@ -393,6 +403,7 @@ class PhoneState(val context: Context, val scope: CoroutineScope) {
                     playlistStatus = "Added \"$name\" — ${parsed.size} channel(s)"
                     playlistBusy = false
                     loadPlaylists()
+                    localDataChanged("playlists")
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
@@ -419,6 +430,7 @@ class PhoneState(val context: Context, val scope: CoroutineScope) {
                     playlistStatus = "Added \"$name\" — ${parsed.size} channel(s)"
                     playlistBusy = false
                     loadPlaylists()
+                    localDataChanged("playlists")
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
@@ -445,6 +457,7 @@ class PhoneState(val context: Context, val scope: CoroutineScope) {
                     playlistStatus = "Added \"$name\" — ${parsed.size} channel(s)"
                     playlistBusy = false
                     loadPlaylists()
+                    localDataChanged("playlists")
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
@@ -510,6 +523,7 @@ class PhoneState(val context: Context, val scope: CoroutineScope) {
             withContext(Dispatchers.Main) {
                 playlistStatus = "Removed \"${playlist.name}\""
                 loadPlaylists()
+                localDataChanged("playlists")
             }
         }
     }
@@ -517,7 +531,10 @@ class PhoneState(val context: Context, val scope: CoroutineScope) {
     fun renamePlaylist(playlist: UserPlaylist, name: String) {
         scope.launch(Dispatchers.IO) {
             cache.renamePlaylist(playlist.id, name)
-            withContext(Dispatchers.Main) { loadPlaylists() }
+            withContext(Dispatchers.Main) {
+                loadPlaylists()
+                localDataChanged("playlists")
+            }
         }
     }
 
@@ -528,7 +545,10 @@ class PhoneState(val context: Context, val scope: CoroutineScope) {
         val other = userPlaylists[otherIndex]
         scope.launch(Dispatchers.IO) {
             cache.swapPlaylistOrder(playlist.id, other.id)
-            withContext(Dispatchers.Main) { loadPlaylists() }
+            withContext(Dispatchers.Main) {
+                loadPlaylists()
+                localDataChanged("playlists")
+            }
         }
     }
 
@@ -947,7 +967,10 @@ class PhoneState(val context: Context, val scope: CoroutineScope) {
                 cache.saveVodPosition(movie.identifier, pos, dur)
             }
             val loaded = cache.getVodPositions()
-            withContext(Dispatchers.Main) { vodPositions = loaded }
+            withContext(Dispatchers.Main) {
+                vodPositions = loaded
+                localDataChanged("vod_positions")
+            }
         }
     }
 
@@ -1128,6 +1151,7 @@ class PhoneState(val context: Context, val scope: CoroutineScope) {
                         "channel setting(s) applied. Your PIN and playlists were " +
                         "not part of the backup."
                     reloadPrefs()
+                    localDataChanged("favourites")
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
@@ -1222,6 +1246,137 @@ class PhoneState(val context: Context, val scope: CoroutineScope) {
         }
     }
 
+    // ------------------------------------------------------ cloud sync (v0.8.0)
+
+    /** Mark one syncable data type as locally changed, and ask the Pro
+     * provider to upload it (debounced; a no-op without a licence). */
+    private fun localDataChanged(type: String) {
+        scope.launch { settingsStore.markSyncDirty(type) }
+        ProBridge.requestSync()
+    }
+
+    /** The Pro provider's window into this phone's local data — the
+     * same contract as the TV adapter in MainActivity (DB-first,
+     * playlists matched by (kind, url), credentials never replaced
+     * by sync, Xtream/Stalker rows wait for a fresh sign-in). */
+    val phoneSyncLocalData = object : SyncLocalData {
+        override suspend fun readFavourites(): FavouritesPayload =
+            withContext(Dispatchers.IO) {
+                FavouritesPayload(
+                    cache.getChannelPrefs().values.map {
+                        ChannelPrefSync(
+                            it.channelId, it.favorite, it.hidden,
+                            it.displayName, it.sortOrder
+                        )
+                    }
+                )
+            }
+
+        override suspend fun applyFavourites(payload: FavouritesPayload) {
+            withContext(Dispatchers.IO) {
+                cache.replaceChannelPrefs(
+                    payload.prefs.map {
+                        ChannelPrefs(
+                            channelId = it.channel_id,
+                            favorite = it.favorite,
+                            hidden = it.hidden,
+                            displayName = it.display_name,
+                            sortOrder = it.sort_order
+                        )
+                    }
+                )
+            }
+            reloadPrefs()
+        }
+
+        override suspend fun readPlaylists(): PlaylistsPayload =
+            withContext(Dispatchers.IO) {
+                PlaylistsPayload(
+                    cache.getPlaylists().map {
+                        PlaylistSyncItem(it.name, it.kind, it.url, it.sortOrder)
+                    }
+                )
+            }
+
+        override suspend fun applyPlaylists(payload: PlaylistsPayload) {
+            withContext(Dispatchers.IO) {
+                val local = cache.getPlaylists()
+                val serverKeys = payload.playlists.map { it.kind to it.url }.toSet()
+                for (p in local) {
+                    if ((p.kind to p.url) !in serverKeys) {
+                        cache.deletePlaylist(p.id)
+                    }
+                }
+                for (item in payload.playlists) {
+                    val match = cache.getPlaylists().firstOrNull {
+                        it.kind == item.kind && it.url == item.url
+                    }
+                    if (match != null) {
+                        if (match.name != item.name) {
+                            cache.renamePlaylist(match.id, item.name)
+                        }
+                        if (match.sortOrder != item.sort_order) {
+                            cache.setPlaylistOrder(match.id, item.sort_order)
+                        }
+                    } else {
+                        val id = cache.addPlaylist(
+                            item.name, item.kind, item.url, null, null
+                        )
+                        if (item.kind == "m3u") {
+                            withContext(Dispatchers.Main) {
+                                refreshPlaylist(
+                                    UserPlaylist(
+                                        id.toInt(), item.name, item.kind, item.url
+                                    )
+                                )
+                            }
+                        } else {
+                            cache.updatePlaylistMeta(
+                                id.toInt(), 0, System.currentTimeMillis(),
+                                "Sign in again on this device to restore channels."
+                            )
+                        }
+                    }
+                }
+            }
+            withContext(Dispatchers.Main) { loadPlaylists() }
+        }
+
+        override suspend fun readSettings(): SettingsSnapshot =
+            settingsStore.snapshotSettings()
+
+        override suspend fun applySettings(snapshot: SettingsSnapshot) {
+            // markDirty=false: this copy came DOWN from the server.
+            settingsStore.restoreSettings(snapshot, markDirty = false)
+        }
+
+        override suspend fun readVodPositions(): VodPositionsPayload =
+            withContext(Dispatchers.IO) {
+                VodPositionsPayload(
+                    cache.getVodPositions().values.map {
+                        VodPositionSync(it.identifier, it.positionMs, it.durationMs, it.updatedMs)
+                    }
+                )
+            }
+
+        override suspend fun applyVodPositions(payload: VodPositionsPayload) {
+            withContext(Dispatchers.IO) {
+                cache.replaceVodPositions(
+                    payload.positions.map {
+                        VodPosition(
+                            it.identifier, it.position_ms, it.duration_ms,
+                            System.currentTimeMillis()
+                        )
+                    }
+                )
+            }
+            loadVodPositions()
+        }
+
+        override suspend fun localUpdatedAt(type: SyncType): Long =
+            settingsStore.syncDirtyMs(type.id)
+    }
+
     /** Pref writes go to the DB first, then the in-memory map. */
     fun toggleFavorite(channel: Channel) {
         val next = !isFavorite(channel)
@@ -1231,6 +1386,7 @@ class PhoneState(val context: Context, val scope: CoroutineScope) {
                 prefs = prefs + (channel.id to
                     (prefs[channel.id] ?: ChannelPrefs(channel.id))
                         .copy(favorite = next))
+                localDataChanged("favourites")
             }
         }
     }
@@ -1243,6 +1399,7 @@ class PhoneState(val context: Context, val scope: CoroutineScope) {
                 prefs = prefs + (channel.id to
                     (prefs[channel.id] ?: ChannelPrefs(channel.id))
                         .copy(hidden = next))
+                localDataChanged("favourites")
             }
         }
     }
@@ -1254,6 +1411,7 @@ class PhoneState(val context: Context, val scope: CoroutineScope) {
                 prefs = prefs + (channel.id to
                     (prefs[channel.id] ?: ChannelPrefs(channel.id))
                         .copy(displayName = name))
+                localDataChanged("favourites")
             }
         }
     }
@@ -1268,7 +1426,10 @@ class PhoneState(val context: Context, val scope: CoroutineScope) {
         scope.launch(Dispatchers.IO) {
             cache.swapSortOrder(channel.id, other.id)
             val loaded = cache.getChannelPrefs()
-            withContext(Dispatchers.Main) { prefs = loaded }
+            withContext(Dispatchers.Main) {
+                prefs = loaded
+                localDataChanged("favourites")
+            }
         }
     }
 
@@ -1289,7 +1450,10 @@ class PhoneState(val context: Context, val scope: CoroutineScope) {
             scope.launch(Dispatchers.IO) {
                 cache.swapSortOrder(channel.id, other.id)
                 val loaded = cache.getChannelPrefs()
-                withContext(Dispatchers.Main) { prefs = loaded }
+                withContext(Dispatchers.Main) {
+                    prefs = loaded
+                    localDataChanged("favourites")
+                }
             }
         }
     }
@@ -1326,6 +1490,13 @@ class PhoneMainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         state = PhoneState(applicationContext, lifecycleScope)
         state.start()
+        // Premium (v0.8.0, open-core): same Pro provider as the TV —
+        // the phone shares this device's licence and sync state.
+        ProBridge.init(applicationContext, state.phoneSyncLocalData)
+        lifecycleScope.launch {
+            ProBridge.current.initialize()
+            ProBridge.current.startupSync()
+        }
         setContent { PhoneRoot(state, exportBackupLauncher, importBackupLauncher) }
     }
 
@@ -1390,7 +1561,8 @@ private fun PhoneRoot(
             PhoneScreen.SET_PLAYBACK, PhoneScreen.SET_GUIDE,
             PhoneScreen.SET_PARENTAL, PhoneScreen.SET_BACKUP,
             PhoneScreen.SET_UPDATES, PhoneScreen.SET_ABOUT,
-            PhoneScreen.SET_DIAGNOSTICS -> state.screen = PhoneScreen.SETTINGS
+            PhoneScreen.SET_DIAGNOSTICS,
+            PhoneScreen.SET_PREMIUM -> state.screen = PhoneScreen.SETTINGS
             else -> Unit
         }
     }
@@ -1416,6 +1588,11 @@ private fun PhoneRoot(
             PhoneScreen.SET_UPDATES -> PhoneUpdatesSettings(state)
             PhoneScreen.SET_ABOUT -> PhoneAboutSettings(state)
             PhoneScreen.SET_DIAGNOSTICS -> PhoneDiagnosticsSettings(state)
+            // Premium screen lives in the private :pro module; the
+            // entry is only shown when it is present, so this branch
+            // never runs on the free build (the fallback renders a
+            // plain "not included" note instead of crashing).
+            PhoneScreen.SET_PREMIUM -> ProBridge.current.PhonePremiumSection()
             PhoneScreen.CHANNELS, PhoneScreen.GUIDE,
             PhoneScreen.VOD, PhoneScreen.SETTINGS -> {
                 Column(modifier = Modifier.fillMaxSize()) {

@@ -22,6 +22,13 @@
  *               already-public data only. Rate limiting is the real
  *               protection. The token must still be set before the app
  *               can call the API — until then the API returns 401.
+ *   square_webhook_secret — Square webhook signature key (v0.8.0
+ *               Premium). Set at deploy time from the Square dashboard;
+ *               empty = the webhook refuses every delivery. Never put
+ *               the real key in this file.
+ *   square_checkout_url — Square checkout / payment-link URL for the
+ *               Premium plans (v0.8.0). Empty = the app shows
+ *               "checkout link not set up yet".
  */
 
 return [
@@ -30,4 +37,6 @@ return [
     'db_user'   => 'xdhb2564_northstream',
     'db_pass'   => '',
     'api_token' => '',
+    'square_webhook_secret' => '',
+    'square_checkout_url' => '',
 ];

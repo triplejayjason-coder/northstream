@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import ca.goattees.northstream.BuildConfig
 import ca.goattees.northstream.R
 import ca.goattees.northstream.data.AspectMode
+import ca.goattees.northstream.data.ProBridge
 import ca.goattees.northstream.data.hashPin
 import ca.goattees.northstream.playback.BufferProfile
 import java.text.SimpleDateFormat
@@ -88,6 +89,13 @@ fun PhoneSettingsHub(state: PhoneState) {
         PhoneStatus(state.backendStatus)
         Spacer(modifier = Modifier.height(16.dp))
         val entries = listOf(
+            // Premium first when the Pro module is present (v0.8.0);
+            // the free build has no Premium entry to tap.
+            *if (ProBridge.hasPro) {
+                arrayOf("Premium" to PhoneScreen.SET_PREMIUM)
+            } else {
+                emptyArray()
+            },
             "Playback" to PhoneScreen.SET_PLAYBACK,
             "TV Guide" to PhoneScreen.SET_GUIDE,
             "Playlists" to PhoneScreen.PLAYLISTS,

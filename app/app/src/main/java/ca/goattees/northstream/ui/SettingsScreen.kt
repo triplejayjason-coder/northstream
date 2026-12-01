@@ -39,6 +39,11 @@ import java.util.Locale
 /** One entry in the settings hub list. */
 data class SettingsSection(val id: String, val title: String, val summary: String)
 
+/** Premium section (v0.8.0): shown only when the Pro module is present. */
+val PREMIUM_SECTION = SettingsSection(
+    "premium", "Premium", "Licence, cloud sync and upgrade"
+)
+
 /** All settings sections (v0.4.0, TiviMate-style). Recording arrived in
  * v0.6.0 (its own section below); catch-up and VOD arrived in v0.5.0
  * (catch-up from the guide, VOD from the Movies / Series screens on
@@ -63,16 +68,32 @@ val SETTINGS_SECTIONS = listOf(
 )
 
 /**
+ * The sections a screen actually shows. Premium sits second (right
+ * after Appearance) when the Pro module is present, and is absent
+ * entirely from the free build — the free app has no Premium entry
+ * to tap. Both the Settings hub and the guide's right drawer use
+ * this one function so they can never disagree.
+ */
+fun settingsSections(includePremium: Boolean): List<SettingsSection> =
+    if (includePremium) {
+        listOf(SETTINGS_SECTIONS.first(), PREMIUM_SECTION) + SETTINGS_SECTIONS.drop(1)
+    } else {
+        SETTINGS_SECTIONS
+    }
+
+/**
  * Settings hub (v0.4.0): a TiviMate-style section list. Each row opens
  * its own screen; the hub itself holds no settings.
  */
 @Composable
 fun SettingsScreen(
     onOpenSection: (String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    includePremium: Boolean = false
 ) {
     val firstFocus = remember { FocusRequester() }
     BackHandler(onBack = onBack)
+    val sections = remember(includePremium) { settingsSections(includePremium) }
 
     Box(
         modifier = Modifier
@@ -98,7 +119,7 @@ fun SettingsScreen(
                     Button(onClick = onBack) { Text("Back") }
                 }
             }
-            items(SETTINGS_SECTIONS) { section ->
+            items(sections) { section ->
                 Card(
                     onClick = { onOpenSection(section.id) },
                     shape = Goat.CardShape,
@@ -109,7 +130,7 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(
-                            if (section == SETTINGS_SECTIONS.first()) {
+                            if (section == sections.first()) {
                                 Modifier.focusRequester(firstFocus)
                             } else {
                                 Modifier

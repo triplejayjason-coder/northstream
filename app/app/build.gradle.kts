@@ -16,8 +16,8 @@ android {
         applicationId = "ca.goattees.northstream"
         minSdk = 21
         targetSdk = 34
-        versionCode = 14
-        versionName = "0.7.0"
+        versionCode = 15
+        versionName = "0.8.0"
 
         // Read-only public API token (see plan §14: an APK secret is not
         // confidential — this token grants read-only access to public data
@@ -118,6 +118,18 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-dash:1.4.1")
     implementation("androidx.media3:media3-exoplayer-smoothstreaming:1.4.1")
     implementation("androidx.media3:media3-exoplayer-rtsp:1.4.1")
+
+    // Premium contract (v0.8.0, open-core): always present. The
+    // contract holds interfaces + sync payload shapes only — no Pro
+    // logic, no licence validation, no Premium screen.
+    implementation(project(":proapi"))
+    // Private Pro module (v0.8.0): present only in builds made with
+    // the northstream-pro repo cloned into app/pro. Absent in every
+    // public checkout — the app builds the free app alone (ProBridge
+    // falls back to FreeProProvider and hides the Premium entry).
+    if (findProject(":pro") != null) {
+        implementation(project(":pro"))
+    }
 
     // API client. Retrofit is NOT in the offline closure (plan §15
     // deviation): OkHttp is used directly instead.

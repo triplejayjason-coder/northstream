@@ -21,6 +21,13 @@ declare(strict_types=1);
  *   db_user   <- db_user | username | user
  *   db_pass   <- db_pass | password | pass
  *   api_token <- api_token | token
+ *   square_webhook_secret <- square_webhook_secret |
+ *     square_webhook_signature_key | square_signature_key
+ *     (v0.8.0 Premium: Square webhook signature key — set at deploy
+ *     time in the Square dashboard; empty = webhook refused.)
+ *   square_checkout_url <- square_checkout_url | square_checkout
+ *     (v0.8.0 Premium: Square checkout/payment-link URL for the
+ *     Premium plans; empty = the app shows "checkout not set up yet".)
  * DEPLOY-TIME VERIFICATION (DEPLOY.md step b): confirm which keys the
  * host file actually uses. If it uses a key not listed above, adjust
  * this loader or the host file at deploy time.
@@ -99,6 +106,26 @@ final class Config
         return self::get('api_token', '');
     }
 
+    /**
+     * Square webhook signature key ('' = not set; the webhook then
+     * refuses every delivery with 500). Set at deploy time from the
+     * Square dashboard — never in the repo.
+     */
+    public static function squareWebhookSecret(): string
+    {
+        return self::get('square_webhook_secret', '');
+    }
+
+    /**
+     * Square checkout / payment-link URL for Premium ('' = not set up
+     * yet; the app shows "checkout link not set up yet"). Set at
+     * deploy time once the Square products exist.
+     */
+    public static function squareCheckoutUrl(): string
+    {
+        return self::get('square_checkout_url', '');
+    }
+
     /** @param array<string,mixed> $raw @return array<string,string> */
     private static function normalise(array $raw): array
     {
@@ -108,6 +135,15 @@ final class Config
             'db_user'   => ['db_user', 'username', 'user'],
             'db_pass'   => ['db_pass', 'password', 'pass'],
             'api_token' => ['api_token', 'token'],
+            'square_webhook_secret' => [
+                'square_webhook_secret',
+                'square_webhook_signature_key',
+                'square_signature_key',
+            ],
+            'square_checkout_url' => [
+                'square_checkout_url',
+                'square_checkout',
+            ],
         ];
 
         $out = [];

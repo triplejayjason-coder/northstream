@@ -983,6 +983,28 @@ class ChannelCache(context: Context) :
         return out
     }
 
+    /** Replace all saved VOD positions with a downloaded copy
+     * (cloud sync, v0.8.0 — last-write-wins per payload). */
+    fun replaceVodPositions(positions: List<VodPosition>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(TABLE_VOD_POSITIONS, null, null)
+            for (position in positions) {
+                val values = ContentValues().apply {
+                    put("identifier", position.identifier)
+                    put("position_ms", position.positionMs)
+                    put("duration_ms", position.durationMs)
+                    put("updated_ms", position.updatedMs)
+                }
+                db.insert(TABLE_VOD_POSITIONS, null, values)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     /** Insert a user playlist; returns its row id. New playlists go at
      * the end of the stored order (max sort_order + 1). */
     fun addPlaylist(
@@ -1013,6 +1035,14 @@ class ChannelCache(context: Context) :
      * underneath is untouched. */
     fun renamePlaylist(playlistId: Int, name: String) {
         val values = ContentValues().apply { put("name", name) }
+        writableDatabase.update(
+            TABLE_PLAYLISTS, values, "id = ?", arrayOf(playlistId.toString())
+        )
+    }
+
+    /** Set one playlist's stored order directly (cloud sync, v0.8.0). */
+    fun setPlaylistOrder(playlistId: Int, sortOrder: Int) {
+        val values = ContentValues().apply { put("sort_order", sortOrder) }
         writableDatabase.update(
             TABLE_PLAYLISTS, values, "id = ?", arrayOf(playlistId.toString())
         )

@@ -20,6 +20,10 @@ backend/vendor/
 *.aab
 .kotlin/
 
+# Private Pro module (northstream-pro repo, cloned into app/pro at
+# release-build time) — NEVER in the public repo.
+app/pro/
+
 # IDE / OS
 .idea/
 *.DS_Store

@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import ca.goattees.northstream.playback.BufferProfile
+import ca.goattees.northstream.proapi.SettingsSnapshot
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -98,6 +99,20 @@ class SettingsStore(private val context: Context) {
          * the phone's credential on the local socket, and deliberately
          * NOT in the backup snapshot (like the parental PIN hash). */
         private val KEY_COMPANION_TOKEN = stringPreferencesKey("companion_token")
+
+        /**
+         * Cloud-sync dirty timestamps (v0.8.0): the last time local
+         * data of each sync type changed, in Unix milliseconds. The
+         * sync provider uploads a type only when its dirty time is
+         * newer than the last server version it saw — this is what
+         * makes offline edits win over an older server copy instead
+         * of being silently overwritten by it. These are local
+         * bookkeeping only; they are never uploaded.
+         */
+        private val KEY_SYNC_DIRTY_FAVOURITES = longPreferencesKey("sync_dirty_favourites")
+        private val KEY_SYNC_DIRTY_PLAYLISTS = longPreferencesKey("sync_dirty_playlists")
+        private val KEY_SYNC_DIRTY_SETTINGS = longPreferencesKey("sync_dirty_settings")
+        private val KEY_SYNC_DIRTY_VOD_POSITIONS = longPreferencesKey("sync_dirty_vod_positions")
 
         const val ACCENT_RED = "red"
         const val ACCENT_WHITE = "white"
@@ -270,6 +285,37 @@ class SettingsStore(private val context: Context) {
             prefs[KEY_COMPANION_TOKEN]
         }
 
+    /**
+     * Mark one sync type dirty (v0.8.0): local data of that type
+     * changed at this moment. Called by the activities whenever they
+     * change favourites, playlists, settings or VOD positions — and
+     * by the settings setters below for the settings type. Unlicensed
+     * devices mark dirty too: the timestamps are what let an offline
+     * edit win over an older server copy once the device is licensed.
+     */
+    suspend fun markSyncDirty(type: String) {
+        val key = when (type) {
+            "favourites" -> KEY_SYNC_DIRTY_FAVOURITES
+            "playlists" -> KEY_SYNC_DIRTY_PLAYLISTS
+            "settings" -> KEY_SYNC_DIRTY_SETTINGS
+            "vod_positions" -> KEY_SYNC_DIRTY_VOD_POSITIONS
+            else -> return
+        }
+        context.settingsDataStore.edit { it[key] = System.currentTimeMillis() }
+    }
+
+    /** Last local change time (Unix ms) for one sync type, or 0. */
+    suspend fun syncDirtyMs(type: String): Long {
+        val key = when (type) {
+            "favourites" -> KEY_SYNC_DIRTY_FAVOURITES
+            "playlists" -> KEY_SYNC_DIRTY_PLAYLISTS
+            "settings" -> KEY_SYNC_DIRTY_SETTINGS
+            "vod_positions" -> KEY_SYNC_DIRTY_VOD_POSITIONS
+            else -> return 0L
+        }
+        return context.settingsDataStore.data.first()[key] ?: 0L
+    }
+
     suspend fun setSourceEnabled(sourceId: Int, enabled: Boolean) {
         context.settingsDataStore.edit { prefs ->
             val current = prefs[KEY_DISABLED_SOURCES]
@@ -278,52 +324,77 @@ class SettingsStore(private val context: Context) {
                 ?.toMutableSet() ?: mutableSetOf()
             if (enabled) current.remove(sourceId) else current.add(sourceId)
             prefs[KEY_DISABLED_SOURCES] = current.sorted().joinToString(",")
+            prefs[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
         }
     }
 
     suspend fun setBufferProfile(profile: BufferProfile) {
-        context.settingsDataStore.edit { it[KEY_BUFFER_PROFILE] = profile.id }
+        context.settingsDataStore.edit {
+            it[KEY_BUFFER_PROFILE] = profile.id
+            it[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
+        }
     }
 
     suspend fun setStartOnBoot(enabled: Boolean) {
-        context.settingsDataStore.edit { it[KEY_START_ON_BOOT] = enabled }
+        context.settingsDataStore.edit {
+            it[KEY_START_ON_BOOT] = enabled
+            it[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
+        }
     }
 
     suspend fun setClockFormat(format: ClockFormat) {
-        context.settingsDataStore.edit { it[KEY_CLOCK_FORMAT] = format.id }
+        context.settingsDataStore.edit {
+            it[KEY_CLOCK_FORMAT] = format.id
+            it[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
+        }
     }
 
     suspend fun setAccent(accentId: String) {
         context.settingsDataStore.edit {
             it[KEY_ACCENT] = if (accentId == ACCENT_WHITE) ACCENT_WHITE else ACCENT_RED
+            it[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
         }
     }
 
     suspend fun setAspectMode(mode: AspectMode) {
-        context.settingsDataStore.edit { it[KEY_ASPECT_MODE] = mode.id }
+        context.settingsDataStore.edit {
+            it[KEY_ASPECT_MODE] = mode.id
+            it[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
+        }
     }
 
     suspend fun setPlaybackSpeed(speed: Float) {
-        context.settingsDataStore.edit { it[KEY_PLAYBACK_SPEED] = speed }
+        context.settingsDataStore.edit {
+            it[KEY_PLAYBACK_SPEED] = speed
+            it[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
+        }
     }
 
     suspend fun setDecoderFallback(enabled: Boolean) {
-        context.settingsDataStore.edit { it[KEY_DECODER_FALLBACK] = enabled }
+        context.settingsDataStore.edit {
+            it[KEY_DECODER_FALLBACK] = enabled
+            it[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
+        }
     }
 
     suspend fun setGuideHoursAhead(hours: Int) {
         context.settingsDataStore.edit {
             it[KEY_GUIDE_HOURS_AHEAD] = hours.coerceIn(1, 24).toString()
+            it[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
         }
     }
 
     suspend fun setMultiViewEnabled(enabled: Boolean) {
-        context.settingsDataStore.edit { it[KEY_MULTIVIEW_ENABLED] = enabled }
+        context.settingsDataStore.edit {
+            it[KEY_MULTIVIEW_ENABLED] = enabled
+            it[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
+        }
     }
 
     suspend fun setMultiViewLayout(panes: Int) {
         context.settingsDataStore.edit {
             it[KEY_MULTIVIEW_LAYOUT] = (if (panes == 4) 4 else 2).toString()
+            it[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
         }
     }
 
@@ -337,12 +408,14 @@ class SettingsStore(private val context: Context) {
     suspend fun setLockedCategories(categories: Set<String>) {
         context.settingsDataStore.edit {
             it[KEY_LOCKED_CATEGORIES] = categories.joinToString("\u001f")
+            it[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
         }
     }
 
     suspend fun setLockedChannelIds(ids: Set<Int>) {
         context.settingsDataStore.edit {
             it[KEY_LOCKED_CHANNELS] = ids.sorted().joinToString(",")
+            it[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
         }
     }
 
@@ -351,17 +424,22 @@ class SettingsStore(private val context: Context) {
             it[KEY_RECORDING_STORAGE] =
                 if (location == RECORDING_INTERNAL) RECORDING_INTERNAL
                 else RECORDING_EXTERNAL
+            it[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
         }
     }
 
     suspend fun setTimeshiftEnabled(enabled: Boolean) {
-        context.settingsDataStore.edit { it[KEY_TIMESHIFT_ENABLED] = enabled }
+        context.settingsDataStore.edit {
+            it[KEY_TIMESHIFT_ENABLED] = enabled
+            it[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
+        }
     }
 
     suspend fun setTimeshiftMinutes(minutes: Int) {
         context.settingsDataStore.edit {
             it[KEY_TIMESHIFT_MINUTES] =
                 (if (minutes == 15 || minutes == 60) minutes else 30).toString()
+            it[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
         }
     }
 
@@ -369,6 +447,7 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit {
             it[KEY_RECORDING_RETENTION_DAYS] =
                 (if (days == 0 || days == 7 || days == 14) days else 30).toString()
+            it[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
         }
     }
 
@@ -376,6 +455,7 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit {
             it[KEY_MAX_RECORDING_MINUTES] =
                 (if (minutes == 60 || minutes == 240) minutes else 120).toString()
+            it[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
         }
     }
 
@@ -423,34 +503,11 @@ class SettingsStore(private val context: Context) {
 
     // ------------------------------------------------------- backup / restore
 
-    /**
-     * Snapshot of the settings the backup file carries. The parental PIN
-     * hash is deliberately NOT included (a restored PIN the user forgot
-     * would lock them out with no recovery except clearing app data),
-     * and playlist credentials are never in a backup either.
-     */
-    @kotlinx.serialization.Serializable
-    data class SettingsSnapshot(
-        val bufferProfile: String,
-        val startOnBoot: Boolean,
-        val disabledSourceIds: Set<Int>,
-        val clockFormat: String,
-        val accent: String,
-        val aspectMode: String,
-        val playbackSpeed: Float,
-        val decoderFallback: Boolean,
-        val guideHoursAhead: Int,
-        val multiViewEnabled: Boolean,
-        val multiViewLayout: Int = 2,
-        val lockedCategories: Set<String>,
-        val lockedChannelIds: Set<Int>,
-        val recordingStorage: String = RECORDING_EXTERNAL,
-        val timeshiftEnabled: Boolean = true,
-        val timeshiftMinutes: Int = 30,
-        val recordingRetentionDays: Int = 30,
-        val maxRecordingMinutes: Int = 120
-    )
-
+    // The snapshot type lives in the :proapi module now (v0.8.0) so
+    // the backup code and the sync code share one definition. What it
+    // carries — and what it deliberately leaves out (parental PIN
+    // hash, companion token, playlist credentials) — is documented
+    // on the type itself in proapi/ProContract.kt.
     suspend fun snapshotSettings(): SettingsSnapshot {
         val prefs = context.settingsDataStore.data.first()
         return SettingsSnapshot(
@@ -486,7 +543,15 @@ class SettingsStore(private val context: Context) {
         )
     }
 
-    suspend fun restoreSettings(snapshot: SettingsSnapshot) {
+    /**
+     * Restore settings from a snapshot. A restore is a local change,
+     * so it marks the settings type dirty by default (the next sync
+     * uploads the restored settings). The sync adapter passes
+     * markDirty=false when applying a DOWNLOADED copy — stamping it
+     * dirty there would bounce the same snapshot straight back to
+     * the server as if it were a newer local edit.
+     */
+    suspend fun restoreSettings(snapshot: SettingsSnapshot, markDirty: Boolean = true) {
         context.settingsDataStore.edit { prefs ->
             prefs[KEY_BUFFER_PROFILE] = snapshot.bufferProfile
             prefs[KEY_START_ON_BOOT] = snapshot.startOnBoot
@@ -506,6 +571,12 @@ class SettingsStore(private val context: Context) {
             prefs[KEY_TIMESHIFT_MINUTES] = snapshot.timeshiftMinutes.toString()
             prefs[KEY_RECORDING_RETENTION_DAYS] = snapshot.recordingRetentionDays.toString()
             prefs[KEY_MAX_RECORDING_MINUTES] = snapshot.maxRecordingMinutes.toString()
+            // A restore is a local change: the restored settings are
+            // newer than anything the server holds. (Skipped when
+            // applying a downloaded copy — see the markDirty param.)
+            if (markDirty) {
+                prefs[KEY_SYNC_DIRTY_SETTINGS] = System.currentTimeMillis()
+            }
         }
     }
 }

@@ -8,6 +8,18 @@ declare(strict_types=1);
  *   /api/v1/channels  /api/v1/sources  /api/v1/version
  *   /api/v1/guide  /api/v1/guide.xml
  *                                       → read-only public API v1 (src/Api.php)
+ *   /api/v1/licence/config  /api/v1/licence/validate
+ *   /api/v1/sync/upload  /api/v1/sync/download
+ *                                       → Premium licence + cloud sync
+ *                                         (src/LicenceApi.php, v0.8.0).
+ *                                         Authenticated by the licence
+ *                                         key, NOT the app token — the
+ *                                         one exception to the public
+ *                                         API's token rule.
+ *   /api/v1/square/webhook              → Square webhook
+ *                                         (src/SquareWebhook.php, v0.8.0).
+ *                                         Authenticated by Square's
+ *                                         HMAC signature header.
  *   /admin/  /admin/login  /admin/settings  /admin/sources
  *   /admin/channels  /admin/duplicates  /admin/epg  /admin/logout
  *   (also /admin-d2d08cfcf80f/* — the non-obvious admin path the
@@ -72,8 +84,22 @@ try {
         $path = '/';
     }
 
-    // Public API v1.
+    // Public API v1 (read-only catalogue/guide).
     if (str_starts_with($path, '/api/v1/')) {
+        // Premium licence + cloud sync (v0.8.0): authenticated by the
+        // licence key, not the app token — routed before Api::handle
+        // so the read-only token check never applies to them.
+        if (str_starts_with($path, '/api/v1/licence/')
+            || str_starts_with($path, '/api/v1/sync/')) {
+            LicenceApi::handle($path);
+            exit;
+        }
+        // Square webhook (v0.8.0): authenticated by Square's HMAC
+        // signature header.
+        if ($path === '/api/v1/square/webhook') {
+            SquareWebhook::handle();
+            exit;
+        }
         Api::handle($path);
         exit;
     }

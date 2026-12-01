@@ -23,3 +23,11 @@ dependencyResolutionManagement {
 rootProject.name = "NorthStream"
 include(":app")
 include(":companion")
+include(":proapi")
+// The private Pro module (northstream-pro repo) is cloned into app/pro
+// at release-build time. When the directory is absent — every public
+// checkout — the build simply has no Pro module and the app builds the
+// free app alone (see ProBridge in the :app module).
+if (file("pro").exists()) {
+    include(":pro")
+}
